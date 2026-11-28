@@ -730,6 +730,68 @@ end
 moveTimestamps = setmetatable({}, {__mode = "k"})
 lastCFs = setmetatable({}, {__mode = "k"})
 
+-- =====================================================================
+-- REDIMENSIONADO (misma logica del exportador/importador PBMMS)
+-- CommitResize(modelo, {parte, CFrame, Tamano, parte, CFrame, Tamano, ...}) con las partes
+-- identificadas por INDICE (hay nombres repetidos) y TODAS las que cambiaron en una sola llamada.
+-- Esto es lo que hacia falta para bloques de varias partes (decal / imagenes, escaleras, etc.).
+-- =====================================================================
+PAT_ScaleSnap = setmetatable({}, {__mode = "k"})
+
+function PAT_ScaleContainer(target)
+    if not target then return nil end
+    if target.Name == "ColorPart" or target.Name == "MouseFilterPart" or target.Name == "base" then return target.Parent end
+    return target
+end
+
+function PAT_ScaleParts(container)
+    if container:IsA("BasePart") then return { container } end
+    local t = {}
+    for _, x in ipairs(container:GetDescendants()) do
+        if x:IsA("BasePart") and x.Name ~= "MouseFilterPart" then t[#t + 1] = x end
+    end
+    return t
+end
+
+-- Guardar los tamanos ANTES de redimensionar (para saber que partes cambiaron)
+function PAT_ScaleBegin(objs)
+    for _, o in ipairs(objs) do
+        local c = PAT_ScaleContainer(o)
+        if c and c.Parent then
+            local snap = {}
+            for i, p in ipairs(PAT_ScaleParts(c)) do snap[i] = { p = p, s = p.Size } end
+            PAT_ScaleSnap[c] = snap
+        end
+    end
+end
+
+-- Envia el tamano final de las partes cambiadas. Devuelve true si se envio.
+function PAT_ScaleCommit(container, resizeFunc)
+    local snap = PAT_ScaleSnap[container]
+    PAT_ScaleSnap[container] = nil
+    local args = {}
+    local function add(p)
+        args[#args + 1] = p
+        args[#args + 1] = p.CFrame
+        args[#args + 1] = p.Size
+    end
+    if snap then
+        for _, e in ipairs(snap) do
+            if e.p.Parent and (e.p.Size - e.s).Magnitude > 0.001 then add(e.p) end
+        end
+    else
+        for _, p in ipairs(PAT_ScaleParts(container)) do add(p) end
+    end
+    if #args == 0 then return false end
+    local ok = pcall(function() resizeFunc:InvokeServer(container, args) end)
+    if not ok then
+        task.wait(0.3)
+        ok = pcall(function() resizeFunc:InvokeServer(container, args) end)
+    end
+    return ok
+end
+
+
 function forceUpdate(target, mode)
     if not target then return end
     local functions = getFunctions()
@@ -739,7 +801,7 @@ function forceUpdate(target, mode)
     if mode == "move" or mode == "rotate" then
         local commitMove = functions:FindFirstChild("CommitMove")
         if commitMove then
-            local expectedCF = container:GetPivot()
+            local expectedCF = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
             local originalCF = lastCFs[container] or expectedCF
             lastCFs[container] = expectedCF
             pcall(function() commitMove:InvokeServer(container, expectedCF) end)
@@ -749,9 +811,17 @@ function forceUpdate(target, mode)
                 if moveTimestamps[container] == currentTimestamp then
                     moveTimestamps[container] = nil
                     if container and container.Parent then
-                        local actualCF = container:GetPivot()
+                        local actualCF = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
                         if (actualCF.Position - originalCF.Position).Magnitude < 0.1 and (expectedCF.Position - originalCF.Position).Magnitude > 0.1 then
-                            showToast("Server rejected the move (Out of bounds)", colorEliminarCard)
+                            -- un reintento antes de avisar (igual que el importador)
+                            pcall(function() commitMove:InvokeServer(container, expectedCF) end)
+                            task.wait(0.4)
+                            if container and container.Parent then
+                                local a2 = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+                                if (a2.Position - originalCF.Position).Magnitude < 0.1 then
+                                    showToast("Server rejected the move (Out of bounds)", colorEliminarCard)
+                                end
+                            end
                         end
                     end
                 end
@@ -760,7 +830,13 @@ function forceUpdate(target, mode)
     elseif mode == "scale" or mode == "mirrorCopy" then
         local ok, finalSize = pcall(function() return getObjSize(container) end)
         if ok and finalSize then
-            invokeResize(container, container:GetPivot(), finalSize)
+            local rf = functions:FindFirstChild("CommitResize")
+            local sent = false
+            if rf then
+                local okC, res = pcall(PAT_ScaleCommit, container, rf)
+                sent = okC and res or false
+            end
+            if not sent then invokeResize(container, container:GetPivot(), finalSize) end
             local expectedSize = finalSize
             local currentTimestamp = tick()
             moveTimestamps[container] = currentTimestamp
@@ -1103,6 +1179,7 @@ for _, face in ipairs(Enum.NormalId:GetEnumItems()) do
             performMirrorCopy(face); return
         end
         saveState(); saveOriginalTransparencies(); setObjectsTransparency(0.3)
+        PAT_ScaleBegin(selectedObjects)
         isDragging=true; hState.mouseDown=true
         activeScaleFace = face.Name
         updateSphereVisual(handle, DRAGGER_STATES.Dragging)
@@ -1974,6 +2051,14 @@ alignEditorBtn.ScaleType = Enum.ScaleType.Fit
 alignEditorBtn.BorderSizePixel = 0
 Instance.new("UICorner", alignEditorBtn).CornerRadius = UDim.new(0,10)
 
+resizeAlignEditorBtn = Instance.new("ImageButton", topToolRow)
+resizeAlignEditorBtn.Size = UDim2.fromOffset(ttRowH, ttRowH)
+resizeAlignEditorBtn.BackgroundColor3 = toolColors.cards
+resizeAlignEditorBtn.Image = "rbxassetid://80490781349387"
+resizeAlignEditorBtn.ScaleType = Enum.ScaleType.Fit
+resizeAlignEditorBtn.BorderSizePixel = 0
+Instance.new("UICorner", resizeAlignEditorBtn).CornerRadius = UDim.new(0,10)
+
 historyCont = Instance.new("Frame",infoContent)
 historyCont.LayoutOrder = 5
 historyCont.Size = UDim2.new(1,0,0,44)
@@ -2328,6 +2413,279 @@ local function performStudioAlign()
 end
 
 alignActionBtn.MouseButton1Click:Connect(performStudioAlign)
+
+-- =====================================================================
+-- RESIZE ALIGN (inspirado en Stravant ResizeAlign)
+-- Flujo: seleccionar bloque -> boton ResizeAlign -> elegir modo -> START
+--        -> tocar la CARA del bloque seleccionado que se quiere redimensionar
+--        -> tocar la cara del bloque OBJETIVO. La cara se mueve segun el modo.
+-- Modos (A = bloque a redimensionar, B = objetivo, eje = direccion de la cara de A):
+--   OuterTouch : la cara llega al borde cercano de B (toca por fuera, sin solaparse)
+--   InnerTouch : la cara llega al borde lejano de B (queda al ras del otro lado)
+--   ButtJoint  : la cara queda exactamente en el plano de la cara tocada de B
+--   ExtendUpto : solo crece; se detiene en el borde cercano de B sin atravesarlo
+--   ExtendInto : solo crece; llega hasta la cara tocada de B (puede entrar en B)
+-- =====================================================================
+PAT_RA = { mode = "OuterTouch", active = false, step = 0, srcObj = nil, srcDir = nil, srcCenter = nil, marker = nil }
+PAT_RA_MODES = {
+    {id="OuterTouch", desc="Face touches the OUTSIDE of the target (no overlap)"},
+    {id="InnerTouch", desc="Face goes to the far side of the target (flush)"},
+    {id="ButtJoint",  desc="Face lands exactly on the tapped target face"},
+    {id="ExtendUpto", desc="Only grows. Stops at the target without crossing it"},
+    {id="ExtendInto", desc="Only grows. Up to the tapped face (can enter target)"},
+}
+
+do
+    local RA = PAT_RA
+    local raMenu = Instance.new("Frame", ModalUI)
+    raMenu.Name = "ResizeAlignMenu"
+    local raW = IS_MOBILE and math.clamp(getViewport().X*0.92, 260, 330) or 300
+    local raH = IS_MOBILE and math.clamp(getViewport().Y*0.8, 280, 360) or 360
+    raW, raH = clampPanelSize(raW, raH)
+    raMenu.Size = UDim2.fromOffset(raW, raH)
+    raMenu.Position = UDim2.new(0.5,0,0.5,0)
+    raMenu.AnchorPoint = Vector2.new(0.5,0.5)
+    raMenu.BackgroundColor3 = toolColors.inner
+    raMenu.Visible = false
+    Instance.new("UICorner", raMenu)
+    local raStroke = Instance.new("UIStroke", raMenu)
+    raStroke.Color = colorBordeEspecial; raStroke.Thickness = 3
+
+    local raCloseBtn = Instance.new("ImageButton", raMenu)
+    raCloseBtn.Size = UDim2.fromOffset(IS_MOBILE and 36 or 30, IS_MOBILE and 36 or 30)
+    raCloseBtn.Position = UDim2.new(1, IS_MOBILE and -42 or -36, 0, IS_MOBILE and 6 or 5)
+    raCloseBtn.BackgroundColor3 = toolColors.cards
+    raCloseBtn.Image = "rbxassetid://"..iconIds.close
+    raCloseBtn.BorderSizePixel = 0
+    Instance.new("UICorner", raCloseBtn).CornerRadius = UDim.new(0,10)
+
+    local closeRA, openRA = makePanelAnim(raMenu)
+    raCloseBtn.MouseButton1Click:Connect(closeRA)
+
+    local raTitle = Instance.new("TextLabel", raMenu)
+    raTitle.Size = UDim2.new(1,0,0,40); raTitle.Text = "resize align"
+    raTitle.Font = Enum.Font.GothamBold; raTitle.TextColor3 = TEXT_COLOR
+    raTitle.BackgroundTransparency = 1; raTitle.TextSize = IS_MOBILE and 18 or 16
+
+    local raInfo = Instance.new("TextLabel", raMenu)
+    raInfo.Size = UDim2.new(0.9,0,0,44); raInfo.Position = UDim2.new(0.05,0,0,40)
+    raInfo.BackgroundColor3 = toolColors.cards; raInfo.TextColor3 = TEXT_COLOR
+    raInfo.Font = Enum.Font.Gotham; raInfo.TextSize = IS_MOBILE and 12 or 11
+    raInfo.TextWrapped = true
+    raInfo.Text = "Pick a mode and press START. Then tap the FACE of the selected block to resize, and then the TARGET face."
+    Instance.new("UICorner", raInfo).CornerRadius = UDim.new(0,8)
+
+    local btnH = IS_MOBILE and 44 or 36
+    local raScroll = Instance.new("ScrollingFrame", raMenu)
+    raScroll.Position = UDim2.new(0.05,0,0,90)
+    raScroll.Size = UDim2.new(0.9,0,0,math.max(60, raH - 90 - btnH - 14))
+    raScroll.BackgroundTransparency = 1; raScroll.BorderSizePixel = 0
+    raScroll.ScrollBarThickness = 6
+    raScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+    raScroll.CanvasSize = UDim2.new(0,0,0,0)
+    local raList = Instance.new("UIListLayout", raScroll)
+    raList.Padding = UDim.new(0,4); raList.SortOrder = Enum.SortOrder.LayoutOrder
+
+    local modeBtns = {}
+    local function refreshModeBtns()
+        for id, b in pairs(modeBtns) do
+            b.BackgroundColor3 = (id == RA.mode) and colorActivo or colorInactivo
+        end
+    end
+    for i, m in ipairs(PAT_RA_MODES) do
+        local b = Instance.new("TextButton", raScroll)
+        b.LayoutOrder = i
+        b.Size = UDim2.new(1,-8,0,46)
+        b.Text = m.id .. "\n" .. m.desc
+        b.TextWrapped = true
+        b.TextColor3 = TEXT_COLOR
+        b.Font = Enum.Font.GothamBold
+        b.TextSize = IS_MOBILE and 12 or 11
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0,6)
+        modeBtns[m.id] = b
+        b.MouseButton1Click:Connect(function() RA.mode = m.id; refreshModeBtns(); playUISound() end)
+    end
+    refreshModeBtns()
+
+    local raActionBtn = Instance.new("TextButton", raMenu)
+    raActionBtn.Size = UDim2.new(0.9,0,0,btnH)
+    raActionBtn.Position = UDim2.new(0.05,0,1,-(btnH+8))
+    raActionBtn.BackgroundColor3 = colorInfo
+    raActionBtn.Text = "START"
+    raActionBtn.TextColor3 = Color3.new(1,1,1)
+    raActionBtn.Font = Enum.Font.GothamBold
+    raActionBtn.TextSize = IS_MOBILE and 16 or 14
+    Instance.new("UICorner", raActionBtn).CornerRadius = UDim.new(0,8)
+
+    local function clearMarker()
+        if RA.marker then RA.marker:Destroy(); RA.marker = nil end
+    end
+
+    local function resetRA(msg, col)
+        RA.active = false; RA.step = 0; RA.srcObj = nil; RA.srcDir = nil; RA.srcCenter = nil
+        clearMarker()
+        resizeAlignEditorBtn.BackgroundColor3 = toolColors.cards
+        raActionBtn.Text = "START"; raActionBtn.BackgroundColor3 = colorInfo
+        if msg then showToast(msg, col or colorInfo) end
+    end
+
+    -- Cara tocada de un bloque: direccion (mundo) del eje mas cercano a la normal del impacto
+    local function faceFromHit(result, obj)
+        local cf, size = getBoundsOf(obj)
+        local vecs = {cf.RightVector, cf.UpVector, cf.LookVector}
+        local dims = {size.X, size.Y, size.Z}
+        local best, bi, bd = -1, 1, 1
+        for i = 1, 3 do
+            local d = vecs[i]:Dot(result.Normal)
+            if math.abs(d) > best then best = math.abs(d); bi = i; bd = d end
+        end
+        local dir = vecs[bi] * (bd >= 0 and 1 or -1)
+        local center = cf.Position + dir * (dims[bi] / 2)
+        return dir, bi, cf, dims, vecs, center
+    end
+
+    local function showMarker(bi, dims, vecs, center)
+        clearMarker()
+        local j, k = (bi % 3) + 1, ((bi + 1) % 3) + 1
+        local m = Instance.new("Part")
+        m.Name = "PAT_RA_Marker"
+        m.Anchored = true; m.CanCollide = false; m.CanQuery = false; m.CanTouch = false
+        m.CastShadow = false; m.Material = Enum.Material.Neon
+        m.Color = Color3.fromHex("AA00FF"); m.Transparency = 0.5
+        m.Size = Vector3.new(dims[j] + 0.1, dims[k] + 0.1, 0.08)
+        m.CFrame = CFrame.fromMatrix(center, vecs[j], vecs[k])
+        m.Parent = workspace
+        trackInst(m)
+        RA.marker = m
+    end
+
+    -- Misma logica que el handle de Resize (sin mirror): mueve UNA cara 'delta' studs hacia dirWorld
+    local function applyFaceDelta(obj, dirWorld, delta)
+        local currentCF = obj:GetPivot()
+        local localNormal = currentCF:VectorToObjectSpace(dirWorld)
+        local ax, ay, az = math.abs(localNormal.X), math.abs(localNormal.Y), math.abs(localNormal.Z)
+        local axisMask
+        if ax >= ay and ax >= az then axisMask = Vector3.new(1,0,0); localNormal = Vector3.new(localNormal.X > 0 and 1 or -1, 0, 0)
+        elseif ay >= ax and ay >= az then axisMask = Vector3.new(0,1,0); localNormal = Vector3.new(0, localNormal.Y > 0 and 1 or -1, 0)
+        else axisMask = Vector3.new(0,0,1); localNormal = Vector3.new(0, 0, localNormal.Z > 0 and 1 or -1) end
+        if obj:IsA("BasePart") then
+            local container = obj.Parent
+            local filterPart = container and container:FindFirstChild("MouseFilterPart")
+            local basePart2 = container and container:FindFirstChild("base")
+            local cur = obj.Size
+            local curAxis = cur.X*axisMask.X + cur.Y*axisMask.Y + cur.Z*axisMask.Z
+            if curAxis + delta < 0.05 then delta = 0.05 - curAxis end
+            obj.Size = cur + axisMask * delta
+            obj:PivotTo(currentCF * CFrame.new(localNormal * (delta/2)))
+            if filterPart then filterPart.Size = obj.Size; filterPart.CFrame = obj.CFrame end
+            if basePart2 then basePart2.Size = obj.Size; basePart2.CFrame = obj.CFrame end
+        elseif obj:IsA("Model") then
+            obj:PivotTo(currentCF * CFrame.new(localNormal * (delta/2)))
+            for _, child in ipairs(obj:GetDescendants()) do
+                if child:IsA("BasePart") and child.Name ~= "MouseFilterPart" and child.Name ~= "base" then
+                    local cLocalNormal = child.CFrame:VectorToObjectSpace(dirWorld)
+                    local cAxisMask = Vector3.new(math.abs(cLocalNormal.X), math.abs(cLocalNormal.Y), math.abs(cLocalNormal.Z))
+                    local ns = child.Size + (cAxisMask * delta)
+                    child.Size = Vector3.new(math.max(ns.X,0.05), math.max(ns.Y,0.05), math.max(ns.Z,0.05))
+                end
+            end
+            local newMCF, newMSize = getModelVisualBox(obj)
+            local mFilter = obj:FindFirstChild("MouseFilterPart")
+            local mBase = obj:FindFirstChild("base")
+            if mFilter then mFilter.Size = newMSize; mFilter.CFrame = newMCF end
+            if mBase then mBase.Size = newMSize; mBase.CFrame = newMCF end
+        end
+    end
+
+    -- Cuanto debe moverse la cara origen (en studs, + = hacia afuera) segun el modo
+    local function computeDelta(result, tObj)
+        local a = RA.srcDir
+        local f = a:Dot(RA.srcCenter)
+        local cfB, sizeB = getBoundsOf(tObj)
+        local hB = (math.abs(a:Dot(cfB.RightVector))*sizeB.X + math.abs(a:Dot(cfB.UpVector))*sizeB.Y + math.abs(a:Dot(cfB.LookVector))*sizeB.Z) / 2
+        local cB = a:Dot(cfB.Position)
+        local bMin, bMax = cB - hB, cB + hB
+        local ahead = cB >= f
+        local nearV = ahead and bMin or bMax
+        local farV = ahead and bMax or bMin
+
+        local tV = nil
+        local nB = result.Normal
+        local denom = nB:Dot(a)
+        if math.abs(denom) > 0.05 then
+            tV = f + nB:Dot(result.Position - RA.srcCenter) / denom
+        end
+
+        local mode = RA.mode
+        local newF
+        if mode == "OuterTouch" then newF = nearV
+        elseif mode == "InnerTouch" then newF = farV
+        elseif mode == "ButtJoint" then newF = tV
+        elseif mode == "ExtendUpto" then newF = (ahead and nearV > f) and nearV or f
+        elseif mode == "ExtendInto" then newF = (tV and tV > f) and tV or f end
+        if newF == nil then return nil, "That target face is parallel to the resize direction" end
+        return newF - f
+    end
+
+    RA.onTap = function(pos)
+        local result = raycastFromScreen(pos)
+        if not result or not result.Instance or not isSelectableHit(result.Instance) then
+            showToast("Tap a block face", colorInactivo); return
+        end
+        local obj = getRealTarget(result.Instance)
+        if not obj then return end
+
+        if RA.step == 1 or (RA.step == 2 and obj == RA.srcObj) then
+            if not isSelected(obj) then showToast("Tap a face of a SELECTED block", colorInactivo); return end
+            local dir, bi, _, dims, vecs, center = faceFromHit(result, obj)
+            RA.srcObj = obj; RA.srcDir = dir; RA.srcCenter = center
+            showMarker(bi, dims, vecs, center)
+            RA.step = 2
+            showToast("Now tap the TARGET face", colorInfo)
+        elseif RA.step == 2 then
+            local delta, err = computeDelta(result, obj)
+            if not delta then showToast(err, colorInactivo); return end
+            if math.abs(delta) < 0.005 then
+                showToast("Nothing to change (already aligned, or the target is behind the face)", colorInactivo)
+                return
+            end
+            saveState()
+            PAT_ScaleBegin({RA.srcObj})
+            applyFaceDelta(RA.srcObj, RA.srcDir, delta)
+            syncFilter(RA.srcObj)
+            forceUpdate(RA.srcObj, "scale")
+            proxyDirty = true
+            updateProxy()
+            playUISound()
+            resetRA("ResizeAlign: " .. RA.mode .. " applied", colorActivo)
+        end
+    end
+
+    raActionBtn.MouseButton1Click:Connect(function()
+        if RA.active then resetRA("ResizeAlign cancelled", colorInactivo); return end
+        if #selectedObjects < 1 then showToast("Select at least 1 block", colorInactivo); return end
+        RA.active = true; RA.step = 1
+        resizeAlignEditorBtn.BackgroundColor3 = colorActivo
+        raActionBtn.Text = "CANCEL"; raActionBtn.BackgroundColor3 = colorInactivo
+        closeRA()
+        showToast("Tap the FACE of the selected block you want to resize", colorInfo)
+    end)
+
+    resizeAlignEditorBtn.MouseButton1Click:Connect(function()
+        if #selectedObjects < 1 and not RA.active then
+            showToast("Select at least 1 block to use ResizeAlign", colorInactivo)
+            return
+        end
+        if raMenu.Visible then closeRA() else openRA() end
+    end)
+
+    track(Services.UserInput.InputBegan:Connect(function(input, processed)
+        if input.KeyCode == Enum.KeyCode.Escape then
+            if RA.active then resetRA("ResizeAlign cancelled", colorInactivo) end
+            if raMenu.Visible then closeRA() end
+        end
+    end))
+end
 
 negatePreviewEnabled = false
 negatePreviewFolder = nil
@@ -3803,14 +4161,404 @@ function activateScale()
     utilityBtn.Text=isMirrorOn and "mirror: on" or "mirror: off"; updateGridUI(false)
 end
 
+-- =====================================================================
+-- CLONADOR UNIVERSAL
+-- Usa la misma logica del importador/exportador (PBMMS): plantilla real del bloque
+-- (Blocks / SpecialBlocks / SecretBlocks), color y material, tamano de CADA parte
+-- (por indice), y todos los ajustes de Configuration (UpdateBlockSettings, incluidos
+-- desplegables). Los bloques con Link se reconectan entre las copias.
+-- Lo usan: la herramienta Copy y Mirror Copy.
+-- =====================================================================
+PAT_Clone = { tplCache = {}, skipNames = nil }
+
+function PAT_Clone.getSkipNames()
+    if PAT_Clone.skipNames then return PAT_Clone.skipNames end
+    local names = {}
+    local b = Services.Replicated:FindFirstChild("Blocks")
+    if b then
+        for _, fname in ipairs({"Links", "Audio"}) do
+            local f = b:FindFirstChild(fname)
+            if f then for _, c in ipairs(f:GetChildren()) do names[c.Name] = true end end
+        end
+    end
+    PAT_Clone.skipNames = names
+    return names
+end
+
+function PAT_Clone.isGate(m, name)
+    if not m or not m:IsA("Model") then return false end
+    if PAT_Clone.getSkipNames()[name or m.Name] then return true end
+    local conf = m:FindFirstChild("Configuration")
+    return conf ~= nil and conf:FindFirstChild("Link") ~= nil
+end
+
+function PAT_Clone.gateOf(p)
+    local x = p
+    while x and x ~= workspace do
+        if x:IsA("Model") and PAT_Clone.isGate(x) then return x end
+        x = x.Parent
+    end
+    return nil
+end
+
+-- Referencia de colocacion: MouseFilterPart si es compuerta/link, si no el pivote
+function PAT_Clone.refCF(m, name)
+    if m:IsA("BasePart") then return m.CFrame end
+    if PAT_Clone.isGate(m, name) then
+        local mf = m:FindFirstChild("MouseFilterPart")
+        if mf and mf:IsA("BasePart") then return mf.CFrame end
+    end
+    return m:GetPivot()
+end
+
+function PAT_Clone.basePartList(inst)
+    local t = {}
+    for _, x in ipairs(inst:GetDescendants()) do
+        if x:IsA("BasePart") and x.Name ~= "MouseFilterPart" then t[#t + 1] = x end
+    end
+    return t
+end
+
+-- Plantilla real: SpecialBlocks/SecretBlocks, luego Blocks.<Categoria>.<Nombre>.<Nombre>, luego busqueda profunda
+function PAT_Clone.findTemplate(name)
+    local cache = PAT_Clone.tplCache
+    local hit = cache[name]
+    if hit ~= nil then return hit or nil end
+    local RS = Services.Replicated
+    local blocks = RS:FindFirstChild("Blocks")
+    local found = nil
+    for _, rootName in ipairs({"SpecialBlocks", "SecretBlocks"}) do
+        local sb = RS:FindFirstChild(rootName)
+        if sb and not found then
+            for _, v in ipairs(sb:GetDescendants()) do
+                if v.Name == name and v:IsA("Model") and v.Parent and v.Parent.Name == name then found = v; break end
+            end
+        end
+    end
+    if not found and blocks then
+        for _, cat in ipairs(blocks:GetChildren()) do
+            local h = cat:FindFirstChild(name)
+            local t = h and h:FindFirstChild(name)
+            if t and t:IsA("Model") then found = t; break end
+        end
+        if not found then
+            local any = nil
+            for _, v in ipairs(blocks:GetDescendants()) do
+                if v.Name == name and v:IsA("Model") then
+                    if v.Parent and v.Parent.Name == name then found = v; break end
+                    any = any or v
+                end
+            end
+            found = found or any
+        end
+    end
+    if not found then
+        for _, top in ipairs(RS:GetChildren()) do
+            if top ~= blocks and top.Name ~= "Functions" and (top:IsA("Folder") or top:IsA("Model")) then
+                for _, v in ipairs(top:GetDescendants()) do
+                    if v.Name == name and v:IsA("Model") and v.Parent and v.Parent.Name == name then found = v; break end
+                end
+                if found then break end
+            end
+        end
+    end
+    if not found then found = findOriginalAsset(name) end
+    cache[name] = found or false
+    return found
+end
+
+-- Ajustes del bloque (Configuration) que difieren de la plantilla
+function PAT_Clone.readCfg(m, tpl)
+    local cfg = {}
+    local conf = m:FindFirstChild("Configuration")
+    if not conf then return cfg end
+    local tconf = tpl and tpl:FindFirstChild("Configuration")
+    for _, v in ipairs(conf:GetChildren()) do
+        if v:IsA("ValueBase") then
+            local tv = tconf and tconf:FindFirstChild(v.Name)
+            if v:IsA("ObjectValue") then
+                local sel = v.Value
+                if typeof(sel) == "Instance" and sel:IsDescendantOf(v) then
+                    local tsel = (tv and tv:IsA("ObjectValue")) and tv.Value or nil
+                    if not (typeof(tsel) == "Instance" and tsel.Name == sel.Name) then cfg[v.Name] = { o = sel.Name } end
+                end
+            else
+                local val = v.Value
+                local t = type(val)
+                if t == "number" or t == "string" or t == "boolean" then
+                    if not (tv and tv:IsA("ValueBase") and tv.Value == val) then cfg[v.Name] = val end
+                end
+            end
+        end
+    end
+    return cfg
+end
+
+-- Partes cuyo tamano difiere de la plantilla (por INDICE; hay nombres repetidos)
+function PAT_Clone.resizedParts(m, tpl, ref)
+    local ml, tl = PAT_Clone.basePartList(m), PAT_Clone.basePartList(tpl)
+    if #ml ~= #tl then return nil, true end
+    local list = {}
+    for i, p in ipairs(ml) do
+        if p.Name == tl[i].Name and (tl[i].Size - p.Size).Magnitude > 0.01 then
+            list[#list + 1] = { n = p.Name, i = i, s = { p.Size.X, p.Size.Y, p.Size.Z }, rel = { (ref:Inverse() * p.CFrame):GetComponents() } }
+        end
+    end
+    if #list == 0 then return nil, false end
+    return list, false
+end
+
+-- Lee TODO lo necesario de un bloque seleccionado para poder clonarlo
+function PAT_Clone.readSpec(obj)
+    local container = getBlockInfo(obj) or obj
+    if not container or not container.Parent then return nil end
+    local name = getAssetName(container)
+    local vp = getVisualPart(container)
+    local spec = { src = container, name = name }
+    local abc, amt = container:GetAttribute("Color"), container:GetAttribute("Material")
+    if typeof(abc) == "BrickColor" then spec.color = abc elseif vp then spec.color = vp.BrickColor end
+    if typeof(amt) == "EnumItem" then spec.material = amt elseif vp then spec.material = vp.Material end
+    spec.color = spec.color or BrickColor.new("Institutional white")
+    spec.material = spec.material or Enum.Material.SmoothPlastic
+    spec.ref = PAT_Clone.refCF(container, name)
+    spec.size = getObjSize(container)
+    spec.tpl = PAT_Clone.findTemplate(name)
+    if not spec.tpl then
+        spec.tpl = safeBlockPath("Blocks", "Basic", "Block", "Block")
+        spec.useBounds = true
+    elseif container:IsA("Model") then
+        local parts, mismatch = PAT_Clone.resizedParts(container, spec.tpl, spec.ref)
+        spec.parts = parts
+        spec.useBounds = mismatch
+        spec.cfg = PAT_Clone.readCfg(container, spec.tpl)
+    else
+        spec.useBounds = true
+    end
+    spec.gate = container:IsA("Model") and PAT_Clone.isGate(container, name) or false
+    if not spec.tpl then return nil end
+    return spec
+end
+
+function PAT_Clone.waitValue(obj, target, timeout)
+    local t0 = tick()
+    while obj.Value ~= target and tick() - t0 < timeout do task.wait(0.03) end
+    return obj.Value == target
+end
+
+-- Aplica los ajustes (una llamada para los primitivos; los desplegables de uno en uno)
+function PAT_Clone.applyCfg(ubs, inst, cfg)
+    local conf = inst:FindFirstChild("Configuration") or inst:WaitForChild("Configuration", 3)
+    if not conf then return 1 end
+    local bad, diff, drops = 0, {}, {}
+    for k, v in pairs(cfg) do
+        local obj = conf:FindFirstChild(k)
+        if obj and obj:IsA("ValueBase") then
+            if type(v) == "table" then
+                local opt = v.o and obj:FindFirstChild(v.o)
+                if opt and obj.Value ~= opt then drops[#drops + 1] = { k, obj, opt, v.o } end
+            elseif type(v) == "number" and type(obj.Value) == "number" then
+                if math.abs(obj.Value - v) > 1e-6 then diff[k] = v end
+            elseif obj.Value ~= v then
+                diff[k] = v
+            end
+        end
+    end
+    if next(diff) then
+        if not pcall(function() ubs:InvokeServer(inst, diff) end) then bad = bad + 1 end
+    end
+    for _, dd in ipairs(drops) do
+        pcall(function() ubs:InvokeServer(inst, { [dd[1]] = dd[3] }) end)
+        if not PAT_Clone.waitValue(dd[2], dd[3], 0.5) then
+            pcall(function() ubs:InvokeServer(inst, { [dd[1]] = dd[4] }) end)
+            if not PAT_Clone.waitValue(dd[2], dd[3], 0.5) then bad = bad + 1 end
+        end
+    end
+    return bad
+end
+
+-- Si PlaceBlock no devuelve el bloque, buscarlo por nombre cerca de donde se coloco
+function PAT_Clone.claim(name, pos, ctx)
+    local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") or workspace
+    local function scan(list)
+        for _, ch in ipairs(list) do
+            if ch.Name == name and ch:IsA("Model") and not ctx.claimed[ch] and not ctx.sources[ch] then
+                if (PAT_Clone.refCF(ch, name).Position - pos).Magnitude < 8 then ctx.claimed[ch] = true; return ch end
+            end
+        end
+        return nil
+    end
+    local t0 = tick()
+    while tick() - t0 < 3 do
+        local f = scan(root:GetChildren())
+        if f then return f end
+        task.wait(0.05)
+    end
+    return scan(root:GetDescendants())
+end
+
+-- PlaceBlock lejos del mapa; reintenta solo si el remote da error (si respondio no se vuelve a colocar)
+function PAT_Clone.place(spec, targetCF, ctx)
+    for attempt = 1, 2 do
+        local spawnCF = targetCF + Vector3.new(math.random(100, 500), 100 + (attempt - 1) * 300, math.random(100, 500))
+        local ok, ret = pcall(function() return ctx.place:InvokeServer(spec.tpl, spawnCF, spec.color, spec.material) end)
+        if ok then
+            local inst = nil
+            if typeof(ret) == "Instance" and ret.Parent then
+                inst = ret; ctx.claimed[ret] = true
+            else
+                inst = PAT_Clone.claim(spec.name, spawnCF.Position, ctx)
+            end
+            return inst, spawnCF
+        end
+        task.wait(0.3)
+    end
+    return nil, nil
+end
+
+-- Termina la copia: partes, tamanos, posicion final y ajustes
+function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
+    if inst:IsA("Model") then
+        local need, t0 = #PAT_Clone.basePartList(spec.tpl), tick()
+        while #PAT_Clone.basePartList(inst) < need and tick() - t0 < 1.5 do task.wait(0.03) end
+    end
+    -- sin plantilla/partes distintas: tamano total (como antes)
+    if spec.useBounds then invokeResizeVerified(inst, spawnCF, spec.size) end
+    if ctx.fill then pcall(function() ctx.fill:InvokeServer(inst, spec.color, spec.material) end) end
+
+    local function atTarget()
+        local pv = PAT_Clone.refCF(inst, spec.name)
+        return (pv.Position - targetCF.Position).Magnitude <= 0.2 and pv.LookVector:Dot(targetCF.LookVector) > 0.999 and pv.UpVector:Dot(targetCF.UpVector) > 0.999
+    end
+    for _ = 1, 2 do
+        if atTarget() then break end
+        pcall(function() ctx.move:InvokeServer(inst, targetCF) end)
+        local t0 = tick()
+        while not atTarget() and tick() - t0 < 0.8 do task.wait(0.03) end
+    end
+
+    -- tamano de cada parte (por indice): CommitResize(modelo, {parte, CFrame, Tamano, ...})
+    if spec.parts and ctx.cr then
+        local function sizesOk()
+            local list = PAT_Clone.basePartList(inst)
+            for _, p in ipairs(spec.parts) do
+                local obj = list[p.i]
+                if not obj or obj.Name ~= p.n or (obj.Size - Vector3.new(p.s[1], p.s[2], p.s[3])).Magnitude > 0.01 then return false end
+            end
+            return true
+        end
+        if not sizesOk() then
+            local list, args = PAT_Clone.basePartList(inst), {}
+            for _, p in ipairs(spec.parts) do
+                local obj = list[p.i]
+                if obj and obj.Name == p.n then
+                    args[#args + 1] = obj
+                    args[#args + 1] = targetCF * CFrame.new(unpack(p.rel))
+                    args[#args + 1] = Vector3.new(p.s[1], p.s[2], p.s[3])
+                end
+            end
+            if #args > 0 then
+                for _ = 1, 2 do
+                    pcall(function() ctx.cr:InvokeServer(inst, args) end)
+                    local t0 = tick()
+                    while not sizesOk() and tick() - t0 < 0.7 do task.wait(0.03) end
+                    if sizesOk() then break end
+                end
+            end
+        end
+    end
+
+    if spec.cfg and next(spec.cfg) and ctx.ubs then PAT_Clone.applyCfg(ctx.ubs, inst, spec.cfg) end
+    return atTarget()
+end
+
+-- Targets de un bloque con Link (los que activa)
+function PAT_Clone.readTargets(g, ctx)
+    local out, seen = {}, {}
+    local conf = g:FindFirstChild("Configuration")
+    local link = conf and conf:FindFirstChild("Link")
+    if not link then return out end
+    local function add(x)
+        local t = (typeof(x) == "Instance") and PAT_Clone.gateOf(x) or nil
+        if t and t ~= g and not seen[t] then seen[t] = true; out[#out + 1] = t end
+    end
+    if ctx.gcl then
+        local done, ok, res = false, false, nil
+        task.spawn(function()
+            ok, res = pcall(function() return ctx.gcl:InvokeServer(g) end)
+            done = true
+        end)
+        local t0 = tick()
+        while not done and tick() - t0 < 1.5 do task.wait(0.03) end
+        if done and ok and type(res) == "table" then
+            for _, v in pairs(res) do add(v) end
+        end
+    end
+    if link:IsA("ObjectValue") then add(link.Value) end
+    for _, v in ipairs(link:GetDescendants()) do
+        if v:IsA("ObjectValue") then add(v.Value) end
+    end
+    return out
+end
+
+-- items = { {spec=<readSpec>, cf=<CFrame de destino>}, ... }  ->  copias creadas, fallidas
+function PAT_Clone.run(items)
+    local functions = getFunctions()
+    if not functions then return {}, #items end
+    local ctx = {
+        place = functions:FindFirstChild("PlaceBlock"), move = functions:FindFirstChild("CommitMove"),
+        cr = functions:FindFirstChild("CommitResize"), ubs = functions:FindFirstChild("UpdateBlockSettings"),
+        ul = functions:FindFirstChild("UpdateBlockLink"), gcl = functions:FindFirstChild("GetChildLinks"),
+        fill = functions:FindFirstChild("FillBlock"), claimed = {}, sources = {}
+    }
+    if not (ctx.place and ctx.move) then
+        showToast("Missing remotes (PlaceBlock/CommitMove)!", colorEliminarCard)
+        return {}, #items
+    end
+    for _, it in ipairs(items) do ctx.sources[it.spec.src] = true end
+
+    local created, map, failed = {}, {}, 0
+    for _, it in ipairs(items) do
+        local inst, spawnCF = PAT_Clone.place(it.spec, it.cf, ctx)
+        if inst and inst.Parent then
+            local okF, errF = pcall(PAT_Clone.finish, inst, it.spec, it.cf, spawnCF, ctx)
+            if not okF then warn("Clone finish error (" .. tostring(it.spec.name) .. "): " .. tostring(errF)) end
+            created[#created + 1] = inst
+            map[it.spec.src] = inst
+        else
+            failed = failed + 1
+        end
+        task.wait(fastBuild and 0.02 or 0.05)
+    end
+
+    -- reconectar links: entre copias; los targets que no se copiaron se mantienen
+    if ctx.ul then
+        for _, it in ipairs(items) do
+            local clone = map[it.spec.src]
+            if clone and it.spec.gate then
+                local list = {}
+                for _, t in ipairs(PAT_Clone.readTargets(it.spec.src, ctx)) do
+                    local c = map[t] or t
+                    if c and c.Parent then list[#list + 1] = c end
+                end
+                if #list > 0 then pcall(function() ctx.ul:InvokeServer(clone, list) end) end
+            end
+        end
+    end
+    if failed > 0 then showToast("Could not copy " .. failed .. " block(s)", colorEliminarCard) end
+    return created, failed
+end
+
 performMirrorCopy=function(face)
     if #selectedObjects==0 then return end
     playUISound()
-    local data={}; local normalVector=Vector3.FromNormalId(face)
+    local normalVector=Vector3.FromNormalId(face)
     local pCF=proxyPart.CFrame; local pSize=proxyPart.Size
+    local items, seen = {}, {}
     for _,obj in ipairs(selectedObjects) do
-        local cf=obj:GetPivot(); local size=getObjSize(obj); local visualPart=getVisualPart(obj)
-        if visualPart then
+        local spec=PAT_Clone.readSpec(obj)
+        if spec and not seen[spec.src] then
+            seen[spec.src]=true
+            local cf=spec.ref
             local localCF=pCF:Inverse()*cf; local pos=localCF.Position; local x,y,z=pos.X,pos.Y,pos.Z
             local look=localCF.LookVector; local up=localCF.UpVector
             if math.abs(normalVector.X)>0.5 then x=-x; look=Vector3.new(-look.X,look.Y,look.Z); up=Vector3.new(-up.X,up.Y,up.Z)
@@ -3820,31 +4568,11 @@ performMirrorCopy=function(face)
             local newLocalCF=CFrame.fromMatrix(Vector3.new(x,y,z),right,up,-look)
             local shift=normalVector*Vector3.new(pSize.X*math.abs(normalVector.X),pSize.Y*math.abs(normalVector.Y),pSize.Z*math.abs(normalVector.Z))
             local newCenterProxy=pCF*CFrame.new(shift)
-            local targetCF=newCenterProxy*newLocalCF
-            local assetName=(obj:IsA("Model") and obj.Name) or (obj.Parent and obj.Parent.Name) or "Block"
-            table.insert(data,{cf={targetCF:GetComponents()},size={size.X,size.Y,size.Z},color=visualPart.BrickColor.Number,material=visualPart.Material.Name,originalName=assetName})
+            items[#items+1]={spec=spec, cf=newCenterProxy*newLocalCF}
         end
     end
-    task.spawn(function()
-        local functions=getFunctions()
-        if not functions then return end
-        local placeFunc=functions:FindFirstChild("PlaceBlock")
-        local fillFunc=functions:FindFirstChild("FillBlock"); local moveFunc=functions:FindFirstChild("CommitMove")
-        if not (placeFunc and moveFunc) then return end
-        for _,block in ipairs(data) do
-            local originalCF=CFrame.new(unpack(block.cf))
-            local tempCF=originalCF+Vector3.new(math.random(100,500),100,math.random(100,500))
-            local assetToPlace=findOriginalAsset(block.originalName) or safeBlockPath("Blocks","Basic","Block","Block")
-            local success,newBlock=pcall(function() return placeFunc:InvokeServer(assetToPlace,tempCF,BrickColor.new(block.color),Enum.Material[block.material]) end)
-            if success and newBlock then
-                local targetSize=Vector3.new(unpack(block.size))
-                invokeResize(newBlock,tempCF,targetSize)
-                if fillFunc then pcall(function() fillFunc:InvokeServer(newBlock,BrickColor.new(block.color),Enum.Material[block.material]) end) end
-                pcall(function() moveFunc:InvokeServer(newBlock,originalCF) end)
-            end
-            task.wait(fastBuild and 0.02 or 0.05)
-        end
-    end)
+    if #items==0 then return end
+    task.spawn(function() PAT_Clone.run(items) end)
 end
 
 utilityBtn.MouseButton1Click:Connect(function()
@@ -3944,6 +4672,10 @@ end)
 
 track(Services.UserInput.InputBegan:Connect(function(input,processed)
     if processed then return end
+    if PAT_RA and PAT_RA.active and (input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then
+        if PAT_RA.onTap then PAT_RA.onTap(input.Position) end
+        return
+    end
     if negateMode and (input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then
         local result=raycastFromScreen(input.Position)
         if result and result.Instance and isSelectableHit(result.Instance) then
@@ -3984,36 +4716,18 @@ createTool(iconIds.move,activateMove)
 copyToolBtn = createTool(iconIds.copy, function()
     if #selectedObjects==0 then return end
     playUISound()
-    local data={}
+    local items, seen = {}, {}
     for _,obj in ipairs(selectedObjects) do
-        local cf=obj:GetPivot(); local size=getObjSize(obj); local visualPart=getVisualPart(obj)
-        local brickColor,matName
-        if visualPart then brickColor=visualPart.BrickColor.Number; matName=visualPart.Material.Name end
-        local assetName=(obj:IsA("Model") and obj.Name) or (obj.Parent and obj.Parent.Name) or "Block"
-        if brickColor then table.insert(data,{cf={cf:GetComponents()},size={size.X,size.Y,size.Z},color=brickColor,material=matName,assetName=assetName}) end
-    end
-    task.spawn(function()
-        local functions=getFunctions()
-        if not functions then return end
-        local placeFunc=functions:FindFirstChild("PlaceBlock")
-        local fillFunc=functions:FindFirstChild("FillBlock"); local moveFunc=functions:FindFirstChild("CommitMove")
-        if not (placeFunc and moveFunc) then return end
-        local newBlocks={}
-        beginUndoGroup()
-        for _,block in ipairs(data) do
-            local originalCF=CFrame.new(unpack(block.cf))
-            local tempCF=originalCF+Vector3.new(math.random(100,500),100,math.random(100,500))
-            local assetToPlace=findOriginalAsset(block.assetName) or safeBlockPath("Blocks","Basic","Block","Block")
-            local success,newBlock=pcall(function() return placeFunc:InvokeServer(assetToPlace,tempCF,BrickColor.new(block.color),Enum.Material[block.material]) end)
-            if success and newBlock then
-                local targetSize=Vector3.new(unpack(block.size))
-                invokeResize(newBlock,tempCF,targetSize)
-                if fillFunc then pcall(function() fillFunc:InvokeServer(newBlock,BrickColor.new(block.color),Enum.Material[block.material]) end) end
-                pcall(function() moveFunc:InvokeServer(newBlock,originalCF) end)
-                table.insert(newBlocks,newBlock)
-            end
-            task.wait(fastBuild and 0.02 or 0.05)
+        local spec=PAT_Clone.readSpec(obj)
+        if spec and not seen[spec.src] then
+            seen[spec.src]=true
+            items[#items+1]={spec=spec, cf=spec.ref}
         end
+    end
+    if #items==0 then return end
+    task.spawn(function()
+        beginUndoGroup()
+        local newBlocks=PAT_Clone.run(items)
         endUndoGroup()
         if autoSelectAfterCopy and #newBlocks>0 then
             selectedObjects=newBlocks; targetPart=newBlocks[1]; updateProxy(); updatePanel()
