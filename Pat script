@@ -141,6 +141,31 @@ Services = {
     Gui = game:GetService("GuiService")
 }
 
+iconIds = {
+    welcome="103330564373008",
+    select="71138727463663",
+    move="119643725894848",
+    rotate="122454183835954",
+    scale="108841349856002",
+    settings="105672267197731",
+    discord="114197255569175",
+    reload="126475828866137",
+    undo="103825970520424",
+    redo="134728042513820",
+    copy="107221942195096",
+    close="78813283084041",
+    convert="103204925685746",
+    negate="74305607076639",
+    mirror="75687186499329",
+    text3d="86726425417881",
+    align="94794554848145",
+    boxselect="114881657540876",
+    resizeAlign="80490781349387",
+    prefabs="103959032639972",
+    blocks="79311802936248",
+    uiSound="6733314998"
+}
+
 folderName = "DeltaScriptData"
 pcall(function() if not isfolder(folderName) then makefolder(folderName) end end)
 
@@ -240,8 +265,6 @@ local function getResizeColor(dir)
     end
 end
 
--- Color de la caja (SelectionBox) por herramienta.
--- Roblox Studio: los colores de siempre (toolColors). Build Mode: Move 0000FF, Resize FF8000, Mirror copy AA00FF.
 function getModeBoxColor(mode)
     if mode == "mirrorCopy" then return Color3.fromHex("AA00FF") end
     if handleColorPalette == "Build Mode" then
@@ -731,12 +754,6 @@ end
 moveTimestamps = setmetatable({}, {__mode = "k"})
 lastCFs = setmetatable({}, {__mode = "k"})
 
--- =====================================================================
--- REDIMENSIONADO (misma logica del exportador/importador PBMMS)
--- CommitResize(modelo, {parte, CFrame, Tamano, parte, CFrame, Tamano, ...}) con las partes
--- identificadas por INDICE (hay nombres repetidos) y TODAS las que cambiaron en una sola llamada.
--- Esto es lo que hacia falta para bloques de varias partes (decal / imagenes, escaleras, etc.).
--- =====================================================================
 PAT_ScaleSnap = setmetatable({}, {__mode = "k"})
 
 function PAT_ScaleContainer(target)
@@ -754,7 +771,6 @@ function PAT_ScaleParts(container)
     return t
 end
 
--- Guardar los tamanos ANTES de redimensionar (para saber que partes cambiaron)
 function PAT_ScaleBegin(objs)
     for _, o in ipairs(objs) do
         local c = PAT_ScaleContainer(o)
@@ -766,7 +782,6 @@ function PAT_ScaleBegin(objs)
     end
 end
 
--- Envia el tamano final de las partes cambiadas. Devuelve true si se envio.
 function PAT_ScaleCommit(container, resizeFunc)
     local snap = PAT_ScaleSnap[container]
     PAT_ScaleSnap[container] = nil
@@ -792,7 +807,6 @@ function PAT_ScaleCommit(container, resizeFunc)
     return ok
 end
 
-
 function forceUpdate(target, mode)
     if not target then return end
     local functions = getFunctions()
@@ -814,7 +828,6 @@ function forceUpdate(target, mode)
                     if container and container.Parent then
                         local actualCF = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
                         if (actualCF.Position - originalCF.Position).Magnitude < 0.1 and (expectedCF.Position - originalCF.Position).Magnitude > 0.1 then
-                            -- un reintento antes de avisar (igual que el importador)
                             pcall(function() commitMove:InvokeServer(container, expectedCF) end)
                             task.wait(0.4)
                             if container and container.Parent then
@@ -927,7 +940,7 @@ updateGlobalScale()
 track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateGlobalScale))
 
 uiSound = Instance.new("Sound", MainUI)
-uiSound.SoundId = "rbxassetid://6733314998"
+uiSound.SoundId = "rbxassetid://" .. iconIds.uiSound
 uiSound.Volume = 0.7
 
 function playUISound()
@@ -976,7 +989,6 @@ end
 
 snapMemory = { move="0.5", rotate="15", scale="1" }
 
--- Ajustes guardados (se conservan al salir y volver a entrar)
 PAT_Set = { file = folderName .. "/PAT_Settings.json", data = {} }
 pcall(function() if makefolder and isfolder and not isfolder(folderName) then makefolder(folderName) end end)
 pcall(function()
@@ -1077,15 +1089,6 @@ toolColors = {
     mirrorCopy=Color3.fromHex("AA00FF"), panel=Color3.fromHex("A54F4F"),
     inner=Color3.fromHex("F88A8B"), settingsBG=Color3.fromHex("E06C6C"),
     cards=Color3.fromHex("ED8181"), selectionBox=selectionColor
-}
-
-iconIds = {
-    welcome="103330564373008", select="71138727463663", move="119643725894848",
-    rotate="122454183835954", scale="108841349856002", settings="105672267197731",
-    discord="114197255569175", reload="126475828866137", undo="103825970520424",
-    redo="134728042513820", copy="107221942195096", close="78813283084041",
-    convert="103204925685746", negate="74305607076639", mirror="75687186499329",
-    text3d="86726425417881", align="94794554848145", boxselect="114881657540876"
 }
 
 local function makeCoreFolder(name)
@@ -1574,10 +1577,6 @@ function finishCustomRotate()
     PAT_RotatorV2:Update()
 end
 
--- =====================================================================
--- ROTATE DRAGGER NUEVO (port de RotateDragger, misma base BaseAdornment)
--- Para volver al handle antiguo (PAT_RotatorV2): USE_NEW_ROTATE_DRAGGER = false
--- =====================================================================
 do
     local RD = {}
     RD.__index = RD
@@ -1939,20 +1938,13 @@ infoPanel.Name = "InfoPanel"
 local _vps = getViewport()
 local _isSmallPhone = IS_MOBILE and math.min(_vps.X, _vps.Y) < 500
 
--- Ancho: en móvil reducido para no cubrir la pantalla, pero no tan estrecho
 local infoW = IS_MOBILE and math.clamp(_vps.X * (_isSmallPhone and 0.60 or 0.72), 220, 300) or 300
 
--- Alto: calculado sumando los elementos internos exactos para que todos quepan dentro del panel.
--- Elementos: título(24) + preview(90) + 3 inputs(38*3=114) + topToolRow(44) + historyRow(44)
--- + padding top/bottom(8+8) + gaps UIListLayout(8*5=40) = 24+90+114+44+44+16+40 = 372
--- Le damos +20 de margen para que no quede apretado.
--- En PC se mantiene el valor original 520.
 local _innerH_mobile = _isSmallPhone and 380 or 400
 local infoH = IS_MOBILE and _innerH_mobile or 520
 
 infoW, infoH = clampPanelSize(infoW, infoH)
 infoPanel.Size = UDim2.fromOffset(infoW, infoH)
--- Siempre centrado verticalmente a la derecha, igual en móvil y PC.
 infoPanel.Position = UDim2.new(1, infoW + 20, 0.5, 0)
 infoPanel.AnchorPoint = Vector2.new(1, 0.5)
 infoPanel.BackgroundColor3 = Color3.fromHex("FF8E8E")
@@ -2079,7 +2071,7 @@ Instance.new("UICorner", alignEditorBtn).CornerRadius = UDim.new(0,10)
 resizeAlignEditorBtn = Instance.new("ImageButton", topToolRow)
 resizeAlignEditorBtn.Size = UDim2.fromOffset(ttRowH, ttRowH)
 resizeAlignEditorBtn.BackgroundColor3 = toolColors.cards
-resizeAlignEditorBtn.Image = "rbxassetid://80490781349387"
+resizeAlignEditorBtn.Image = "rbxassetid://" .. iconIds.resizeAlign
 resizeAlignEditorBtn.ScaleType = Enum.ScaleType.Fit
 resizeAlignEditorBtn.BorderSizePixel = 0
 Instance.new("UICorner", resizeAlignEditorBtn).CornerRadius = UDim.new(0,10)
@@ -2087,7 +2079,7 @@ Instance.new("UICorner", resizeAlignEditorBtn).CornerRadius = UDim.new(0,10)
 pfEditorBtn = Instance.new("ImageButton", topToolRow)
 pfEditorBtn.Size = UDim2.fromOffset(ttRowH, ttRowH)
 pfEditorBtn.BackgroundColor3 = toolColors.cards
-pfEditorBtn.Image = "rbxassetid://103959032639972"
+pfEditorBtn.Image = "rbxassetid://" .. iconIds.prefabs
 pfEditorBtn.ScaleType = Enum.ScaleType.Fit
 pfEditorBtn.BorderSizePixel = 0
 Instance.new("UICorner", pfEditorBtn).CornerRadius = UDim.new(0,10)
@@ -2456,18 +2448,6 @@ end
 
 alignActionBtn.MouseButton1Click:Connect(performStudioAlign)
 
--- =====================================================================
--- RESIZE ALIGN (inspirado en Stravant ResizeAlign)
--- Flujo: seleccionar bloque -> boton ResizeAlign -> elegir modo -> START
---        -> tocar la CARA del bloque seleccionado que se quiere redimensionar
---        -> tocar la cara del bloque OBJETIVO. La cara se mueve segun el modo.
--- Modos (A = bloque a redimensionar, B = objetivo, eje = direccion de la cara de A):
---   OuterTouch : la cara llega al borde cercano de B (toca por fuera, sin solaparse)
---   InnerTouch : la cara llega al borde lejano de B (queda al ras del otro lado)
---   ButtJoint  : la cara queda exactamente en el plano de la cara tocada de B
---   ExtendUpto : solo crece; se detiene en el borde cercano de B sin atravesarlo
---   ExtendInto : solo crece; llega hasta la cara tocada de B (puede entrar en B)
--- =====================================================================
 PAT_RA = { mode = "OuterTouch", active = false, step = 0, srcObj = nil, srcDir = nil, srcCenter = nil, marker = nil }
 PAT_RA_MODES = {
     {id="OuterTouch", desc="Face touches the OUTSIDE of the target (no overlap)"},
@@ -2573,7 +2553,6 @@ do
         if msg then showToast(msg, col or colorInfo) end
     end
 
-    -- Cara tocada de un bloque: direccion (mundo) del eje mas cercano a la normal del impacto
     local function faceFromHit(result, obj)
         local cf, size = getBoundsOf(obj)
         local vecs = {cf.RightVector, cf.UpVector, cf.LookVector}
@@ -2603,7 +2582,6 @@ do
         RA.marker = m
     end
 
-    -- Misma logica que el handle de Resize (sin mirror): mueve UNA cara 'delta' studs hacia dirWorld
     local function applyFaceDelta(obj, dirWorld, delta)
         local currentCF = obj:GetPivot()
         local localNormal = currentCF:VectorToObjectSpace(dirWorld)
@@ -2641,7 +2619,6 @@ do
         end
     end
 
-    -- Cuanto debe moverse la cara origen (en studs, + = hacia afuera) segun el modo
     local function computeDelta(result, tObj)
         local a = RA.srcDir
         local f = a:Dot(RA.srcCenter)
@@ -2671,7 +2648,6 @@ do
         return newF - f
     end
 
-    -- ResizeAlign AUTOMATICO: corta al ras de la cara tocada todos los bloques que la atraviesan
     local function halfAlong(u, cf, size)
         return (math.abs(u:Dot(cf.RightVector)) * size.X + math.abs(u:Dot(cf.UpVector)) * size.Y + math.abs(u:Dot(cf.LookVector)) * size.Z) / 2
     end
@@ -2794,13 +2770,6 @@ do
     end))
 end
 
--- =====================================================================
--- PAT_Ghost: vista previa local (fantasma) con los handles NUEVOS (ArrowDragger de mover +
--- RotateDraggerV2 de rotar) y grid editable. Lo usan Prefab y 3D Text.
---   attach(modelo, parteLimites)  -> pone los handles sobre el modelo
---   start(...)                    -> attach + barra con MOVE / ROTATE / GRID / CONFIRM / CANCEL
---   showBar("text")               -> solo la fila MOVE / ROTATE / GRID (el 3D Text ya tiene su CONFIRM)
--- =====================================================================
 PAT_Ghost = { model = nil, bounds = nil, mode = "move", kind = nil, grid = { move = "0.5", rot = "15" }, onConfirm = nil, onCancel = nil, moveD = nil, rotD = nil, _start = nil }
 
 do
@@ -2968,26 +2937,34 @@ do
     end))
 end
 
--- =====================================================================
--- PREFABS
--- Guarda la seleccion actual (cualquier bloque: decals, compuertas con links, bloques con
--- ajustes, partes redimensionadas...) usando la MISMA lectura del clonador/importador
--- (PAT_Clone.readSpec) y la vuelve a colocar con PAT_Clone.run. Slots ilimitados (scroll
--- horizontal). Se guardan en DeltaScriptData/PAT_Prefabs.json
--- Flujo: seleccionar bloques -> boton Prefabs -> nombre + categoria -> Save prefab.
---        Tocar un slot -> Load prefab (se coloca donde mira la camara y queda seleccionado)
---        o Delete prefab. Tocar un EMPTY SLOT (+) = guardar en un slot nuevo.
--- =====================================================================
+local prefabsFolder = folderName .. "/Prefabs JSON"
+local function ensurePrefabsFolder()
+    if not (isfolder and makefolder) then return false end
+    local baseOk, baseExists = pcall(isfolder, folderName)
+    if not baseOk or not baseExists then
+        local baseMade = pcall(makefolder, folderName)
+        if not baseMade then return false end
+    end
+    local ok, exists = pcall(isfolder, prefabsFolder)
+    if ok and exists then return true end
+    local made = pcall(makefolder, prefabsFolder)
+    if not made then return false end
+    local verifyOk, verified = pcall(isfolder, prefabsFolder)
+    return verifyOk and verified == true
+end
+
+ensurePrefabsFolder()
+
 PAT_PF = {
     list = {}, sel = nil, busy = false, filter = "All", building = {}, vpCache = {},
     cats = {"Furniture", "Buildings", "Decor", "Gates", "Vehicles", "Other"},
-    file = folderName .. "/PAT_Prefabs.json"
+    file = prefabsFolder .. "/PAT_Prefabs.json"
 }
 
 do
     local PF = PAT_PF
     local HttpS = Services.Http
-    pcall(function() if makefolder and isfolder and not isfolder(folderName) then makefolder(folderName) end end)
+    ensurePrefabsFolder()
 
     local function loadFile()
         pcall(function()
@@ -3011,7 +2988,6 @@ do
         return nil
     end
 
-    -- ---------------- captura ----------------
     function PF.capture(objs, noLinks)
         local specs, seen = {}, {}
         for _, o in ipairs(objs) do
@@ -3059,8 +3035,6 @@ do
         return { blocks = blocks, bottom = center.Y - mn.Y, count = #blocks }
     end
 
-    -- ---------------- vista previa / fantasma ----------------
-    -- Clona las plantillas reales dentro de "model", con tamano/color/material guardados.
     function PF.populate(model, blocks, limit, ghost, outMap)
         local made = 0
         for i, e in ipairs(blocks) do
@@ -3141,7 +3115,6 @@ do
         return vp
     end
 
-    -- ---------------- UI ----------------
     local pfMenu = Instance.new("Frame", ModalUI)
     pfMenu.Name = "PrefabMenu"
     local pfW = IS_MOBILE and math.clamp(getViewport().X * 0.94, 300, 400) or 460
@@ -3183,7 +3156,6 @@ do
 
     lbl(pfMenu, "PREFAB", UDim2.new(1, 0, 0, 38), UDim2.new(0, 0, 0, 2), IS_MOBILE and 17 or 16, true)
 
-    -- tarjeta superior
     local topH = IS_MOBILE and 138 or 140
     local card = Instance.new("Frame", pfMenu)
     card.Size = UDim2.new(1, -16, 0, topH); card.Position = UDim2.new(0, 8, 0, 40)
@@ -3213,7 +3185,6 @@ do
     catBtn.TextColor3 = TEXT_COLOR; catBtn.ZIndex = 10
     local curCat = PF.cats[1]
 
-    -- dos columnas dentro del area derecha
     local function colPos(col, y)
         return UDim2.new(col == 0 and 0 or 0.5, col == 0 and rx or rx / 2 + 3, 0, y)
     end
@@ -3227,7 +3198,6 @@ do
         for _, b in ipairs({ saveBtn, loadBtn, delBtn, filBtn }) do b.TextSize = 11 end
     end
 
-    -- lista de slots
     local lblY = 40 + topH + 6
     lbl(pfMenu, "MY PREFABS", UDim2.new(1, -16, 0, 22), UDim2.new(0, 8, 0, lblY), FS + 1, true)
     local slotY = lblY + 24
@@ -3258,7 +3228,6 @@ do
     end
     closeBtn.MouseButton1Click:Connect(closePF)
 
-    -- desplegable simple (el popup cuelga del boton)
     local function makeDropdown(b, getOptions, onPick)
         local pop
         local function closePop() if pop then pop:Destroy(); pop = nil end end
@@ -3295,7 +3264,6 @@ do
         PF.filter = o; filBtn.Text = "SHOW: " .. string.upper(o) .. "  v"; playUISound(); refreshSlots()
     end)
 
-    -- vista previa de la SELECCION actual
     local pvToken, pvVp, pvLast = 0, nil, {}
     local function sameSel(a, b)
         if #a ~= #b then return false end
@@ -3323,7 +3291,6 @@ do
         end)
     end
 
-    -- slots
     refreshSlots = function()
         for _, v in pairs(PF.vpCache) do pcall(function() v.Parent = nil end) end
         for _, c in ipairs(slotScroll:GetChildren()) do if c:IsA("GuiObject") then c:Destroy() end end
@@ -3392,7 +3359,6 @@ do
         playUISound(); refreshSlots()
     end
 
-    -- confirmaciones de 2 toques (sobrescribir / borrar)
     local function armConfirm(b, normal, armedText, key)
         if PF[key] then PF[key] = nil; return true end
         PF[key] = true
@@ -3457,7 +3423,6 @@ do
         showToast("Prefab deleted", colorInfo)
     end)
 
-    -- colocar el prefab en el servidor con el origen "base" (ya movido/rotado en el fantasma)
     function PF.place(p, base, cfs)
         local items = {}
         local entries = p.blocks
@@ -3483,7 +3448,6 @@ do
         beginUndoGroup()
         local created, failed, map = PAT_Clone.run(items)
         endUndoGroup()
-        -- reconectar links entre los bloques del prefab
         local fns = getFunctions()
         local ul = fns and fns:FindFirstChild("UpdateBlockLink") or nil
         if ul and map then
@@ -3505,7 +3469,6 @@ do
         showToast("Prefab placed: " .. p.name .. " (" .. #created .. "/" .. #items .. ")", colorActivo)
     end
 
-    -- vista previa fantasma: se mueve / rota con los handles nuevos y grid; CONFIRM lo coloca
     function PF.startGhost(p)
         local ghost = Instance.new("Model")
         ghost.Name = "PAT_PrefabGhost"
@@ -3543,7 +3506,6 @@ do
         local function killGhost() PAT_Ghost.detach(); pcall(function() ghost:Destroy() end) end
         PAT_Ghost.start(ghost, bounds, "prefab", function()
             local base = ghost:GetPivot() * CFrame.new(-off)
-            -- posicion/rotacion EXACTA de cada bloque tal como se ve en el fantasma
             local cfs = {}
             for e, c in pairs(gmap) do
                 local okc, cf = pcall(function()
@@ -3587,7 +3549,6 @@ do
         end)
     end)
 
-    -- abrir / cerrar
     local watching = false
     local function openPF()
         if pfMenu.Visible then return end
@@ -3613,10 +3574,6 @@ do
     end))
 end
 
--- =====================================================================
--- TINTE DE MULTI-SELECT: con 2+ bloques seleccionados, Move los cubre con un color
--- transparente del mismo azul de la caja (paleta activa) y Rotate con verde lima.
--- =====================================================================
 do
     local tFolder = Instance.new("Folder")
     tFolder.Name = "PAT_MultiTint"
@@ -3688,12 +3645,6 @@ do
     end))
 end
 
--- =====================================================================
--- BLOCK MENU (reemplazo local del selector de bloques del juego)
--- Categorias de ReplicatedStorage.Blocks, buscador, miniaturas, color y material.
--- Al tocar un bloque aparece un FANTASMA que se mueve / rota con los handles nuevos
--- y el grid; CONFIRM lo coloca (PlaceBlock + CommitMove, igual que el clonador).
--- =====================================================================
 PAT_BP = { cats = {}, recent = {}, color = BrickColor.new("Medium stone grey"), material = "SmoothPlastic", keep = false, thumbs = {}, hide = false, _was = nil }
 
 do
@@ -3766,7 +3717,6 @@ do
         return nil
     end
 
-    -- miniaturas
     local function clean(inst)
         for _, d in ipairs(inst:GetDescendants()) do
             if d:IsA("LuaSourceContainer") or d:IsA("Sound") then d:Destroy() end
@@ -3792,7 +3742,6 @@ do
         return vp
     end
 
-    -- ---------------- UI ----------------
     local TWN = Services.Tweens
     local FS = IS_MOBILE and 12 or 13
     local FAVC = Color3.fromRGB(255, 214, 90)
@@ -3844,7 +3793,6 @@ do
         return b
     end
 
-    -- cabecera (mismo color del panel)
     local titleL = lbl(bpMenu, "blocks", UDim2.fromOffset(80, 46), UDim2.new(0, 14, 0, 0), IS_MOBILE and 18 or 17, 4)
     titleL.TextXAlignment = Enum.TextXAlignment.Left; titleL.Font = Enum.Font.GothamBlack
     local countL = lbl(bpMenu, "", UDim2.fromOffset(70, 46), UDim2.new(0, 84, 0, 0), 10, 4)
@@ -3907,7 +3855,6 @@ do
     end
     applyCols()
 
-    -- franja de informacion (abajo)
     local infoBar = Instance.new("Frame", bpMenu)
     infoBar.Size = UDim2.fromOffset(gridW, infoH); infoBar.Position = UDim2.new(0, gridX, 0, bodyY + gridHeight() + 6)
     infoBar.BackgroundColor3 = toolColors.settingsBG; infoBar.BorderSizePixel = 0; infoBar.Visible = BP.showInfo
@@ -3924,7 +3871,6 @@ do
     local placeBtn = mkBtn(infoBar, "place", UDim2.fromOffset(70, 36), UDim2.new(1, -78, 0.5, -18), colorActivo, 3)
     placeBtn.TextSize = IS_MOBILE and 14 or 14
 
-    -- columna derecha (como el selector del juego)
     local rcX = W - rcW - 8
     local infoToggle = mkBtn(bpMenu, "i", UDim2.fromOffset(34, 34), UDim2.fromOffset(rcX, bodyY), toolColors.cards, 3)
     infoToggle.TextSize = 18; infoToggle.Font = Enum.Font.GothamBlack
@@ -3958,7 +3904,6 @@ do
     end
     BP.refreshCard()
 
-    -- Block placement options are intentionally hidden; default behavior is retained.
     BP.keep = false
 
     local pops = {}
@@ -3977,7 +3922,6 @@ do
     end
     closeBtn.MouseButton1Click:Connect(function() playUISound(); BP.close() end)
 
-    -- ---------------- opciones al colocar (shadow / noclip / transparent / invisible) ----------------
     local OPT_ALIASES = {
         shadow = { names = { "shadow", "shadows", "castshadow" }, on = true },
         noclip = { names = { "noclip", "cancollide", "collide", "collision" }, on = true, invertName = "cancollide" },
@@ -4024,7 +3968,6 @@ do
         if next(diff) then pcall(function() ubs:InvokeServer(inst, diff) end) end
     end
 
-    -- ---------------- colocar con fantasma ----------------
     local function candidates(item)
         local list, seen = {}, {}
         local function add(t) if t and not seen[t] then seen[t] = true; list[#list + 1] = t end end
@@ -4130,7 +4073,6 @@ do
         showToast("Move / rotate the preview, then CONFIRM", colorInfo)
     end
 
-    -- ---------------- info del bloque seleccionado ----------------
     local refreshGrid
     local function updateInfo()
         for _, c in ipairs(infoPrev:GetChildren()) do if c:IsA("ViewportFrame") then c:Destroy() end end
@@ -4182,7 +4124,6 @@ do
         playUISound(); BP.showInfo = not BP.showInfo; layoutInfo()
     end)
 
-    -- ---------------- selector de colores y texturas ----------------
     local pick = Instance.new("Frame", bpMenu)
     pick.Name = "BlockPicker"; pick.Size = UDim2.fromScale(1, 1); pick.BackgroundColor3 = toolColors.inner
     pick.BorderSizePixel = 0; pick.Visible = false; pick.ZIndex = 40
@@ -4288,7 +4229,6 @@ do
     end)
     pClose.MouseButton1Click:Connect(function() playUISound(); closePick() end)
 
-    -- ---------------- lista ----------------
     local activeCat = nil
     local thumbToken = 0
     local catBtns = {}
@@ -4449,12 +4389,6 @@ do
     end))
 end
 
--- =====================================================================
--- PLAYER LIST: kick / ban (re-kick on every join) / builders (max 12)
--- Remotes: ReplicatedStorage.Functions.Kick(username)
---          ReplicatedStorage.Functions.UpdateTeamBuildList({usernames})
--- La lista de baneados y builders se guarda en PAT_Settings.json.
--- =====================================================================
 PAT_PL = { isOpen = false }
 do
 local PL = PAT_PL
@@ -4551,7 +4485,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         return table.concat(out)
     end
 
-    -- ===== estado =====
     local function lc(s) return string.lower(tostring(s or "")) end
     local function loadList(key)
         local out = {}
@@ -4585,7 +4518,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
     end
     local function toast(msg) pcall(showToast, msg, colorInactivo) end
 
-    -- ===== owner =====
     local ownerSet = {}
     local function refreshOwners()
         local s = {}
@@ -4602,7 +4534,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         return false
     end
 
-    -- ===== remotes reales =====
     local function fnRemote(name)
         local f = Services.Replicated:FindFirstChild("Functions")
         return f and f:FindFirstChild(name) or nil
@@ -4645,7 +4576,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         end)
     end
 
-    -- ===== auto-kick de baneados =====
     local kicking = {}
     local function enforce(p)
         if not p or p == lp or not p.Parent then return end
@@ -4662,7 +4592,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         end)
     end
 
-    -- ===== usuarios =====
     local function resolveUser(raw)
         local text = tostring(raw or ""):match("^%s*@?(.-)%s*$")
         if text == "" then return nil, "type a username first" end
@@ -4730,7 +4659,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         return "account made: n/a (not in server)"
     end
 
-    -- ===== acciones =====
     local refresh
     local function queueRefresh()
         if PL.isOpen then task.defer(function() if refresh then refresh() end end) end
@@ -4796,7 +4724,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         refresh()
     end
 
-    -- ===== GUI =====
     local function mk(class, parent, props)
         local o = Instance.new(class)
         for k, v in pairs(props) do o[k] = v end
@@ -5039,7 +4966,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
         task.spawn(enforce, p)
     end))
     track(Players.PlayerRemoving:Connect(queueRefresh))
-    -- barrido de seguridad: re-kick a baneados que sigan dentro
     task.spawn(function()
         task.wait(2)
         while panel:IsDescendantOf(game) do
@@ -5072,7 +4998,6 @@ UwnrZtCBAAAAAElFTkSuQmCC
     closeB.MouseButton1Click:Connect(function() playUISound(); PL.close() end)
     refreshOwners()
 
-    -- ===== icono del boton (fila superior del editor) =====
     local iconOk = false
     pcall(function()
         if writefile and getcustomasset then
@@ -5098,18 +5023,6 @@ end)
 if not ok then warn("[PAT PlayerList] " .. tostring(err)) end
 end
 
-
--- =====================================================================
--- REDUPE TOOLS (inspirado en Redupe de Stravant)
--- Ventana flotante / acoplable / redimensionable con pestanas:
---   duplicate  : offset uniforme, resize uniforme, rotacion progresiva, division angular (/17),
---                arrays (X*Y*Z), transformaciones combinadas, handles 3D, vista previa en vivo
---   align      : ResizeAlign manual (5 modos) + automatico (recorta piezas que atraviesan una cara)
---   wedge      : genera una WedgePart del tamano de la seleccion
---   settings / tutorial / help
--- Atajos PC: R abre/cierra, B bloques, Ctrl+C copiar, Ctrl+V pegar en el cursor,
---            Ctrl+D duplicar en el sitio, Ctrl+Enter crear copias (ventana abierta).
--- =====================================================================
 PAT_RD = { isOpen = false, mode = "seq", tab = "duplicate", docked = false, clip = nil }
 do
 local RD = PAT_RD
@@ -5118,7 +5031,6 @@ local ok, err = pcall(function()
     local FS = IS_MOBILE and 12 or 12
     local function toast(m, c) pcall(showToast, m, c or colorInactivo) end
 
-    -- ===== config persistente =====
     local cfg = { live = true, handles = true, maxPrev = 150, maxCopies = 400, snap = 0.5, snapAng = 5, autoSel = true, space = "local" }
     if type(PAT_Set.data.rdCfg) == "table" then for k, v in pairs(PAT_Set.data.rdCfg) do if cfg[k] ~= nil and type(v) == type(cfg[k]) then cfg[k] = v end end end
     local function saveCfg() PAT_Set.set("rdCfg", cfg) end
@@ -5129,7 +5041,6 @@ local ok, err = pcall(function()
     local boxes = {}
     local W = { yaw = 0, flip = false }
 
-    -- ===== evaluador de expresiones (2*3, 360/17, "/17" = 360/17, pi) =====
     local function evalExpr(s)
         s = tostring(s or ""):gsub("%s+", "")
         if s == "" then return nil end
@@ -5195,7 +5106,6 @@ local ok, err = pcall(function()
     end
     local function fmt(v) return tostring(math.round(v * 1000) / 1000) end
 
-    -- ===== seleccion y transformaciones =====
     local function gatherSel()
         local out = {}
         for _, obj in ipairs(selectedObjects or {}) do
@@ -5248,7 +5158,6 @@ local ok, err = pcall(function()
         return list
     end
 
-    -- ===== vista previa =====
     local prevFolder = Instance.new("Folder"); prevFolder.Name = "PAT_RD_Preview"; prevFolder.Parent = workspace
     trackInst(prevFolder)
     local pool = {}
@@ -5269,7 +5178,6 @@ local ok, err = pcall(function()
         return p
     end
 
-    -- ===== handles interactivos =====
     local hPart = Instance.new("Part")
     hPart.Name = "PAT_RD_HandlePart"; hPart.Anchored = true; hPart.CanCollide = false; hPart.CanQuery = false
     hPart.CanTouch = false; hPart.Transparency = 1; hPart.Size = Vector3.new(1, 1, 1); hPart.Parent = workspace
@@ -5364,7 +5272,6 @@ local ok, err = pcall(function()
             statusLbl.Text = string.format("%d copies x %d blocks = %d new blocks%s", #list, #sel, #list * #sel,
                 (cfg.live and used < #list * #sel) and ("  (preview limited to " .. cfg.maxPrev .. ")") or "")
         end
-        -- handles
         if handles and arcs then
             if cfg.handles and list[1] then
                 local first = list[1]
@@ -5384,7 +5291,6 @@ local ok, err = pcall(function()
     end
     RD.refresh = markDirty
 
-    -- ===== crear copias =====
     local function fullPartsSpec(sp, bf)
         local c = {}
         for k, v in pairs(sp) do c[k] = v end
@@ -5451,7 +5357,6 @@ local ok, err = pcall(function()
         end)
     end
 
-    -- ===== wedge =====
     function RD.wedgeCF(pivotCF)
         local cf = pivotCF * CFrame.Angles(0, W.yaw * math.pi / 2, 0)
         if W.flip then cf = cf * CFrame.Angles(0, 0, math.pi) end
@@ -5499,7 +5404,6 @@ local ok, err = pcall(function()
         end)
     end
 
-    -- ===== copiar / pegar / duplicar con teclado =====
     local function specsOfSelection()
         local specs, seen = {}, {}
         for _, obj in ipairs(selectedObjects or {}) do
@@ -5557,7 +5461,6 @@ local ok, err = pcall(function()
         end)
     end
 
-    -- ===== ventana =====
     local savedW = type(PAT_Set.data.rdWin) == "table" and PAT_Set.data.rdWin or {}
     RD.docked = savedW.docked == true
     local winW = tonumber(savedW.w) or (IS_MOBILE and 340 or 380)
@@ -5609,7 +5512,6 @@ local ok, err = pcall(function()
     local function dockText() dockBtn.Text = RD.docked and "undock" or "dock" end
     dockText()
 
-    -- arrastrar
     local dragging, dragInput, dragFrom, dragOrig
     titleBar.InputBegan:Connect(function(input)
         if RD.docked then return end
@@ -5648,7 +5550,6 @@ local ok, err = pcall(function()
         playUISound(); RD.docked = not RD.docked; dockText(); grip.Visible = not RD.docked; layoutWin(); saveWin()
     end)
 
-    -- pestanas
     local tabBar = Instance.new("ScrollingFrame", win)
     tabBar.Size = UDim2.new(1, -16, 0, 30); tabBar.Position = UDim2.fromOffset(8, 40); tabBar.BackgroundTransparency = 1
     tabBar.BorderSizePixel = 0; tabBar.ScrollBarThickness = 0; tabBar.AutomaticCanvasSize = Enum.AutomaticSize.X
@@ -5685,7 +5586,6 @@ local ok, err = pcall(function()
         b.MouseButton1Click:Connect(function() playUISound(); setTab(id) end)
     end
 
-    -- helpers de UI
     local order = {}
     local function nextOrder(page) order[page] = (order[page] or 0) + 1; return order[page] end
     local function header(page, text)
@@ -5764,7 +5664,6 @@ local ok, err = pcall(function()
         return b, upd
     end
 
-    -- ===== pestana: duplicate =====
     local pd = pages.duplicate
     header(pd, "REDUPE: DUPLICATE")
     local modeRow = rowOf(pd, 30)
@@ -5831,7 +5730,6 @@ local ok, err = pcall(function()
     end, 28)
     applyMode()
 
-    -- ===== pestana: align =====
     local pa = pages.align
     header(pa, "RESIZE ALIGN")
     textBlock(pa, "Select the block to resize, pick a mode, press START and tap the FACE of the selected block, then the TARGET face.", 44)
@@ -5863,7 +5761,6 @@ local ok, err = pcall(function()
     end, 36)
     PAT_RA.onDone = function() startBtn.Text = "START (manual)"; autoBtn.Text = "START AUTO" end
 
-    -- ===== pestana: wedge =====
     local pw = pages.wedge
     header(pw, "WEDGEPART GENERATION")
     textBlock(pw, "Generates a Wedge the size of the selection (see the blue preview). Rotate it with the buttons, then create it to fill a gap.", 56)
@@ -5885,7 +5782,6 @@ local ok, err = pcall(function()
     refreshYaw()
     button(pw, "CREATE WEDGE", colorActivo, function() RD.createWedge() end, 40)
 
-    -- ===== pestana: settings =====
     local ps = pages.settings
     header(ps, "SETTINGS")
     toggleRow(ps, "live preview", function() return cfg.live end, function(v) cfg.live = v end)
@@ -5918,7 +5814,6 @@ local ok, err = pcall(function()
     end, 30)
     textBlock(ps, "Shortcuts (PC)\nR  open / close this window\nB  block menu\nCtrl+C  copy selection\nCtrl+V  paste at the cursor\nCtrl+D  duplicate in place\nCtrl+Enter  create copies (window open)\nEsc  close", 118)
 
-    -- ===== pestana: tutorial =====
     local pt = pages.tutorial
     header(pt, "TUTORIAL")
     textBlock(pt, table.concat({
@@ -5933,7 +5828,6 @@ local ok, err = pcall(function()
         "Dock / undock moves the window to the screen edge; drag the corner grip to resize it.",
     }, "\n\n"), 360)
 
-    -- ===== pestana: help =====
     local ph = pages.help
     header(ph, "HELP")
     textBlock(ph, table.concat({
@@ -5949,7 +5843,6 @@ local ok, err = pcall(function()
         "Values accept maths: 2*3, 360/17, (4+2)/3, pi.",
     }, "\n\n"), 400)
 
-    -- ===== abrir / cerrar =====
     function RD.open()
         if RD.isOpen then return end
         RD.isOpen = true
@@ -5974,7 +5867,6 @@ local ok, err = pcall(function()
     closeB.MouseButton1Click:Connect(function() playUISound(); RD.close() end)
     track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function() if RD.isOpen then layoutWin() end end))
 
-    -- bucle de vista previa (solo con la ventana abierta)
     task.spawn(function()
         local lastSig = ""
         while win:IsDescendantOf(game) do
@@ -5987,7 +5879,6 @@ local ok, err = pcall(function()
         end
     end)
 
-    -- atajos de teclado (PC)
     track(UIS.InputBegan:Connect(function(input, processed)
         if processed or input.UserInputType ~= Enum.UserInputType.Keyboard then return end
         if UIS:GetFocusedTextBox() then return end
@@ -6016,8 +5907,6 @@ local NEG_MIN_PIECE = 0.05
 local NEG_MAX_PIECES = 600
 local NEG_MAX_TARGETS = 400
 
--- Bloque = el Model MAS EXTERNO por debajo de BuildModel/LoadedMap (los bloques de varias partes
--- pueden tener sub-modelos; antes un toque en un sub-modelo seleccionaba solo esa parte).
 function PAT_BlockOf(inst)
     local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap")
     if not root or not inst or not inst:IsDescendantOf(root) then return nil end
@@ -6796,8 +6685,6 @@ inPos.FocusLost:Connect(applyManual); inRot.FocusLost:Connect(applyManual); inSi
 
 isEditorHidden=false
 
--- Devuelve la posición "visible" y "oculta" del infoPanel.
--- Siempre centrado verticalmente (0.5) en todos los dispositivos.
 local function getInfoPanelPositions()
     local offX = infoPanel.Size.X.Offset + 20
     return UDim2.new(1, -20, 0.5, 0), UDim2.new(1, offX, 0.5, 0)
@@ -6934,9 +6821,6 @@ Instance.new("UICorner",utilityBtn).CornerRadius=UDim.new(0,8)
 
 function applyUtilityLayout()
     local barH=toolBar.Size.Y.Offset; local margin=getScreenMargin()
-    -- El utilityBtn se posiciona encima del gridFrame (lado izquierdo) para no
-    -- solaparse con los botones centrales del toolbar ni con el gridFrame.
-    -- offset vertical: barH + gH + espacio entre ellos
     local vGap = IS_MOBILE and 10 or 12
     if toolbarEdge=="bottom" then
         utilityBtn.Position=UDim2.new(0, margin, 1, -(barH + gH + vGap + utilityBtn.Size.Y.Offset))
@@ -7511,14 +7395,6 @@ function activateScale()
     utilityBtn.Text=isMirrorOn and "mirror: on" or "mirror: off"; updateGridUI(false)
 end
 
--- =====================================================================
--- CLONADOR UNIVERSAL
--- Usa la misma logica del importador/exportador (PBMMS): plantilla real del bloque
--- (Blocks / SpecialBlocks / SecretBlocks), color y material, tamano de CADA parte
--- (por indice), y todos los ajustes de Configuration (UpdateBlockSettings, incluidos
--- desplegables). Los bloques con Link se reconectan entre las copias.
--- Lo usan: la herramienta Copy y Mirror Copy.
--- =====================================================================
 PAT_Clone = { tplCache = {}, skipNames = nil }
 
 function PAT_Clone.getSkipNames()
@@ -7551,7 +7427,6 @@ function PAT_Clone.gateOf(p)
     return nil
 end
 
--- Referencia de colocacion: MouseFilterPart si es compuerta/link, si no el pivote
 function PAT_Clone.refCF(m, name)
     if m:IsA("BasePart") then return m.CFrame end
     if PAT_Clone.isGate(m, name) then
@@ -7569,7 +7444,6 @@ function PAT_Clone.basePartList(inst)
     return t
 end
 
--- Plantilla real: SpecialBlocks/SecretBlocks, luego Blocks.<Categoria>.<Nombre>.<Nombre>, luego busqueda profunda
 function PAT_Clone.findTemplate(name)
     local cache = PAT_Clone.tplCache
     local hit = cache[name]
@@ -7617,7 +7491,6 @@ function PAT_Clone.findTemplate(name)
     return found
 end
 
--- Ajustes del bloque (Configuration) que difieren de la plantilla
 function PAT_Clone.readCfg(m, tpl)
     local cfg = {}
     local conf = m:FindFirstChild("Configuration")
@@ -7644,7 +7517,6 @@ function PAT_Clone.readCfg(m, tpl)
     return cfg
 end
 
--- Partes cuyo tamano difiere de la plantilla (por INDICE; hay nombres repetidos)
 function PAT_Clone.resizedParts(m, tpl, ref)
     local ml, tl = PAT_Clone.basePartList(m), PAT_Clone.basePartList(tpl)
     if #ml ~= #tl then return nil, true end
@@ -7658,7 +7530,6 @@ function PAT_Clone.resizedParts(m, tpl, ref)
     return list, false
 end
 
--- Lee TODO lo necesario de un bloque seleccionado para poder clonarlo
 function PAT_Clone.readSpec(obj)
     local container = getBlockInfo(obj) or obj
     if not container or not container.Parent then return nil end
@@ -7695,7 +7566,6 @@ function PAT_Clone.waitValue(obj, target, timeout)
     return obj.Value == target
 end
 
--- Aplica los ajustes (una llamada para los primitivos; los desplegables de uno en uno)
 function PAT_Clone.applyCfg(ubs, inst, cfg)
     local conf = inst:FindFirstChild("Configuration") or inst:WaitForChild("Configuration", 3)
     if not conf then return 1 end
@@ -7726,7 +7596,6 @@ function PAT_Clone.applyCfg(ubs, inst, cfg)
     return bad
 end
 
--- Si PlaceBlock no devuelve el bloque, buscarlo por nombre cerca de donde se coloco
 function PAT_Clone.claim(name, pos, ctx)
     local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") or workspace
     local function scan(list)
@@ -7746,7 +7615,6 @@ function PAT_Clone.claim(name, pos, ctx)
     return scan(root:GetDescendants())
 end
 
--- PlaceBlock lejos del mapa; reintenta solo si el remote da error (si respondio no se vuelve a colocar)
 function PAT_Clone.place(spec, targetCF, ctx)
     for attempt = 1, 2 do
         local spawnCF = targetCF + Vector3.new(math.random(100, 500), 100 + (attempt - 1) * 300, math.random(100, 500))
@@ -7765,13 +7633,11 @@ function PAT_Clone.place(spec, targetCF, ctx)
     return nil, nil
 end
 
--- Termina la copia: partes, tamanos, posicion final y ajustes
 function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
     if inst:IsA("Model") then
         local need, t0 = #PAT_Clone.basePartList(spec.tpl), tick()
         while #PAT_Clone.basePartList(inst) < need and tick() - t0 < 1.5 do task.wait(0.03) end
     end
-    -- sin plantilla/partes distintas: tamano total (como antes)
     if spec.useBounds then invokeResizeVerified(inst, spawnCF, spec.size) end
 
     local function atTarget()
@@ -7785,7 +7651,6 @@ function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
         while not atTarget() and tick() - t0 < 0.8 do task.wait(0.03) end
     end
 
-    -- tamano de cada parte (por indice): CommitResize(modelo, {parte, CFrame, Tamano, ...})
     if spec.parts and ctx.cr then
         local function sizesOk()
             local list = PAT_Clone.basePartList(inst)
@@ -7820,7 +7685,6 @@ function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
     return atTarget()
 end
 
--- Targets de un bloque con Link (los que activa)
 function PAT_Clone.readTargets(g, ctx)
     local out, seen = {}, {}
     local conf = g:FindFirstChild("Configuration")
@@ -7849,7 +7713,6 @@ function PAT_Clone.readTargets(g, ctx)
     return out
 end
 
--- items = { {spec=<readSpec>, cf=<CFrame de destino>}, ... }  ->  copias creadas, fallidas
 function PAT_Clone.run(items)
     local functions = getFunctions()
     if not functions then return {}, #items end
@@ -7865,7 +7728,6 @@ function PAT_Clone.run(items)
     end
     for _, it in ipairs(items) do ctx.sources[it.spec.src] = true end
 
-    -- varios bloques a la vez (como el importador); el color/material ya van en PlaceBlock, sin remoto de pintar
     local n = #items
     local results = {}
     local conc = fastBuild and 8 or 3
@@ -7892,7 +7754,6 @@ function PAT_Clone.run(items)
     for i, it in ipairs(items) do
         local inst = results[i]
         if inst and inst.Parent then
-            -- comprobar posicion y ROTACION finales; si el servidor no las aplico, se reintenta
             local want = it.cf
             local function good()
                 local pv = PAT_Clone.refCF(inst, it.spec.name)
@@ -7913,7 +7774,6 @@ function PAT_Clone.run(items)
         end
     end
 
-    -- reconectar links: entre copias; los targets que no se copiaron se mantienen
     if ctx.ul then
         for _, it in ipairs(items) do
             local clone = map[it.spec.src]
@@ -8547,7 +8407,7 @@ createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettin
 
 do
     local bb = createTool("0", function() playUISound(); PAT_BP.toggle() end)
-    bb.Name = "PAT_BlocksBtn"; bb.Image = "rbxassetid://79311802936248"; bb.LayoutOrder = -10
+    bb.Name = "PAT_BlocksBtn"; bb.Image = "rbxassetid://" .. iconIds.blocks; bb.LayoutOrder = -10
     bb.ImageTransparency = 0; bb.ScaleType = Enum.ScaleType.Fit
     layout.SortOrder = Enum.SortOrder.LayoutOrder
 end
