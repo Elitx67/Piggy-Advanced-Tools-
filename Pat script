@@ -2968,11 +2968,132 @@ do
 
     local function loadFile()
         pcall(function()
-            if isfile and isfile(PF.file) then
+            if isfile and readfile and isfile(PF.file) then
                 local d = HttpS:JSONDecode(readfile(PF.file))
-                if type(d) == "table" and type(d.prefabs) == "table" then PF.list = d.prefabs end
+                if type(d) == "table" and type(d.prefabs) == "table" then
+                    PF.list = d.prefabs
+                end
             end
         end)
+    end
+
+    local function validTriple(v)
+        return type(v) == "table"
+            and type(v[1]) == "number" and type(v[2]) == "number" and type(v[3]) == "number"
+            and v[1] == v[1] and v[2] == v[2] and v[3] == v[3]
+    end
+
+    local function convertExternalBlocks(raw)
+        if type(raw) ~= "table" then return nil end
+        local source = raw
+        if type(raw.blocks) == "table" then source = raw.blocks end
+        if #source == 0 then return nil end
+
+        local prepared, mn, mx = {}, nil, nil
+        for _, b in ipairs(source) do
+            if type(b) ~= "table" or not validTriple(b.p) or not validTriple(b.s)
+                or not validTriple(b.r) or not validTriple(b.c) then
+                return nil
+            end
+            local sx, sy, sz = math.abs(b.s[1]), math.abs(b.s[2]), math.abs(b.s[3])
+            if sx < 0.001 or sy < 0.001 or sz < 0.001 then return nil end
+            local pos = Vector3.new(b.p[1], b.p[2], b.p[3])
+            local rot = CFrame.Angles(math.rad(b.r[1]), math.rad(b.r[2]), math.rad(b.r[3]))
+            local worldCF = CFrame.new(pos) * rot
+            local right, up, look = worldCF.RightVector, worldCF.UpVector, worldCF.LookVector
+            local half = Vector3.new(
+                (math.abs(right.X) * sx + math.abs(up.X) * sy + math.abs(look.X) * sz) / 2,
+                (math.abs(right.Y) * sx + math.abs(up.Y) * sy + math.abs(look.Y) * sz) / 2,
+                (math.abs(right.Z) * sx + math.abs(up.Z) * sy + math.abs(look.Z) * sz) / 2
+            )
+            local lo, hi = pos - half, pos + half
+            if mn then
+                mn = Vector3.new(math.min(mn.X, lo.X), math.min(mn.Y, lo.Y), math.min(mn.Z, lo.Z))
+                mx = Vector3.new(math.max(mx.X, hi.X), math.max(mx.Y, hi.Y), math.max(mx.Z, hi.Z))
+            else
+                mn, mx = lo, hi
+            end
+
+            local rgb = Color3.new(
+                math.clamp(b.c[1], 0, 1),
+                math.clamp(b.c[2], 0, 1),
+                math.clamp(b.c[3], 0, 1)
+            )
+            local brick = BrickColor.new(rgb)
+            local materialName = type(b.m) == "string" and b.m or "SmoothPlastic"
+            local materialOk = pcall(function() return Enum.Material[materialName] end)
+            if not materialOk or not Enum.Material[materialName] then materialName = "SmoothPlastic" end
+
+            prepared[#prepared + 1] = {
+                worldCF = worldCF,
+                n = "Block",
+                c = brick.Number,
+                m = materialName,
+                s = { sx, sy, sz },
+                iv = (b.pt == "Invisible")
+            }
+        end
+
+        local center = (mn + mx) / 2
+        local origin = CFrame.new(center)
+        local blocks = {}
+        for i, item in ipairs(prepared) do
+            blocks[i] = {
+                n = item.n,
+                c = item.c,
+                m = item.m,
+                r = { (origin:Inverse() * item.worldCF):GetComponents() },
+                s = item.s,
+                ub = true,
+                iv = item.iv
+            }
+        end
+        return { blocks = blocks, bottom = center.Y - mn.Y, count = #blocks }
+    end
+
+    local function importExternalJsonFiles()
+        if not (listfiles and readfile) then return 0 end
+        local okList, files = pcall(listfiles, prefabsFolder)
+        if not okList or type(files) ~= "table" then return 0 end
+
+        local imported = 0
+        for _, filePath in ipairs(files) do
+            if type(filePath) == "string" and string.lower(filePath):match("%.json$") then
+                local fileName = filePath:gsub("\\\\", "/"):match("([^/]+)$") or filePath
+                if string.lower(fileName) ~= "pat_prefabs.json" then
+                    local alreadyLoaded = false
+                    for _, existing in ipairs(PF.list) do
+                        if existing.id == "external:" .. fileName then
+                            alreadyLoaded = true
+                            break
+                        end
+                    end
+                    if not alreadyLoaded then
+                        local okRead, contents = pcall(readfile, filePath)
+                        if okRead and type(contents) == "string" then
+                            local okDecode, decoded = pcall(function() return HttpS:JSONDecode(contents) end)
+                            if okDecode then
+                                local converted = convertExternalBlocks(decoded)
+                                if converted then
+                                    local displayName = fileName:gsub("%.[Jj][Ss][Oo][Nn]$", "")
+                                    PF.list[#PF.list + 1] = {
+                                        id = "external:" .. fileName,
+                                        name = string.upper(displayName),
+                                        cat = "Other",
+                                        blocks = converted.blocks,
+                                        bottom = converted.bottom,
+                                        count = converted.count,
+                                        imported = true
+                                    }
+                                    imported = imported + 1
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        return imported
     end
     local function saveFile()
         local ok = pcall(function()
@@ -2982,6 +3103,17 @@ do
         if not ok then showToast("Could not write the prefab file (kept in memory only)", colorEliminarCard) end
     end
     loadFile()
+    local importedCount = importExternalJsonFiles()
+    if importedCount > 0 then
+        local okSave = pcall(function()
+            if writefile then
+                writefile(PF.file, HttpS:JSONEncode({ v = 1, prefabs = PF.list }))
+            end
+        end)
+        if not okSave then
+            warn("Imported JSON prefabs are available for this session but could not be saved to PAT_Prefabs.json")
+        end
+    end
 
     local function findById(id)
         for i, p in ipairs(PF.list) do if p.id == id then return p, i end end
@@ -3077,6 +3209,12 @@ do
                 if cp and cp:IsA("BasePart") then
                     cp.BrickColor = col
                     pcall(function() cp.Material = Enum.Material[e.m] end)
+                end
+                if e.iv then
+                    if clone:IsA("BasePart") then clone.Transparency = 1 end
+                    for _, d in ipairs(clone:GetDescendants()) do
+                        if d:IsA("BasePart") then d.Transparency = 1 end
+                    end
                 end
                 if ghost then
                     local function soften(d)
@@ -3448,6 +3586,19 @@ do
         beginUndoGroup()
         local created, failed, map = PAT_Clone.run(items)
         endUndoGroup()
+        if map then
+            for _, e in ipairs(entries) do
+                local inst = map[e]
+                if e.iv and inst then
+                    pcall(function()
+                        if inst:IsA("BasePart") then inst.Transparency = 1 end
+                        for _, d in ipairs(inst:GetDescendants()) do
+                            if d:IsA("BasePart") then d.Transparency = 1 end
+                        end
+                    end)
+                end
+            end
+        end
         local fns = getFunctions()
         local ul = fns and fns:FindFirstChild("UpdateBlockLink") or nil
         if ul and map then
