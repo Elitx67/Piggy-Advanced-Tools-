@@ -8547,7 +8547,7 @@ createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettin
 
 do
     local bb = createTool("0", function() playUISound(); PAT_BP.toggle() end)
-    bb.Name = "PAT_BlocksBtn"; bb.Image = "rbxassetid://72767698351128"; bb.LayoutOrder = -10
+    bb.Name = "PAT_BlocksBtn"; bb.Image = "rbxassetid://79311802936248"; bb.LayoutOrder = -10
     bb.ImageTransparency = 0; bb.ScaleType = Enum.ScaleType.Fit
     layout.SortOrder = Enum.SortOrder.LayoutOrder
 end
