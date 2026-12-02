@@ -307,7 +307,6 @@ end))
 local function updateHandles(p16, activeFace)
     local v17 = p16.mouseDown and v_u_13.Dragging or (p16.mouseHovering and v_u_13.Hovering or v_u_13.None)
     local v18, v19 = p16.coneHandle, p16.cylinderHandle
-
     if v17 == 0 then
         v18.Transparency = v_u_14.None.Transparency; v19.Transparency = v_u_14.None.Transparency
     elseif v17 == 2 then
@@ -368,6 +367,7 @@ function ArrowDragger.new(_)
                         local v_u_36
                         if v35:IsA("BasePart") then v_u_36 = v35:GetPivot()
                         elseif v35:IsA("Model") then v_u_36 = v35:GetBoundingBox() end
+                        if useGlobalSpace then v_u_36 = CFrame.new(v_u_36.Position) end -- NOTA: arrastre sobre ejes del mundo
                         v_u_26 = Services.UserInput.InputChanged:Connect(function(p38)
                             if p38.UserInputType == Enum.UserInputType.MouseMovement or p38.UserInputType == Enum.UserInputType.Touch then
                                 local v39 = v_u_36.Rotation:VectorToWorldSpace(v_u_31)
@@ -409,6 +409,16 @@ function ArrowDragger.new(_)
                 local v50, v51
                 if v49:IsA("BasePart") then v50 = v49:GetPivot(); v51 = v49.Size
                 elseif v49:IsA("Model") then v50, v51 = v49:GetBoundingBox() end
+                -- NOTA (MODIFICADO): en modo GLOBAL los handles ignoran la rotacion del bloque: quedan en los ejes
+                -- del mundo (arriba/abajo/izq/der como un bloque 0,0,0) y salen del borde de su caja alineada a ejes.
+                if useGlobalSpace then
+                    local rx, ry, rz = v50.RightVector, v50.UpVector, v50.LookVector
+                    v51 = Vector3.new(
+                        math.abs(rx.X) * v51.X + math.abs(ry.X) * v51.Y + math.abs(rz.X) * v51.Z,
+                        math.abs(rx.Y) * v51.X + math.abs(ry.Y) * v51.Y + math.abs(rz.Y) * v51.Z,
+                        math.abs(rx.Z) * v51.X + math.abs(ry.Z) * v51.Y + math.abs(rz.Z) * v51.Z)
+                    v50 = CFrame.new(v50.Position)
+                end
                 local v52 = v51 + Vector3.new(1, 1, 1)
                 local camCF = workspace.CurrentCamera.CFrame
                 local sinFov = math.sin(math.rad(workspace.CurrentCamera.FieldOfView))
@@ -963,18 +973,20 @@ toastLayout.Padding = UDim.new(0, 8)
 toastLayout.SortOrder = Enum.SortOrder.LayoutOrder
 
 function showToast(text, bgColor)
+    -- NOTA (MODIFICADO): sin fondo (ni rosa, ni negro, ni gris): texto blanco con borde negro ligero.
     local toast = Instance.new("TextLabel", toastGui)
-    toast.Size = IS_MOBILE and UDim2.new(0.88, 0, 0, 40) or UDim2.new(0, 300, 0, 40)
-    toast.BackgroundColor3 = Color3.fromRGB(32, 32, 34)
-    toast.BackgroundTransparency = 0.12
+    toast.Size = IS_MOBILE and UDim2.new(0.88, 0, 0, 30) or UDim2.new(0, 360, 0, 28)
+    toast.BackgroundTransparency = 1
     toast.BorderSizePixel = 0
     toast.Text = text
     toast.TextColor3 = Color3.new(1,1,1)
     toast.Font = Enum.Font.GothamBold
-    toast.TextSize = IS_MOBILE and 14 or 12
+    toast.TextSize = IS_MOBILE and 14 or 13
     toast.TextWrapped = true
     toast.ZIndex = 100
-    Instance.new("UICorner", toast).CornerRadius = UDim.new(0, 8)
+    local tst = Instance.new("UIStroke", toast)
+    tst.Color = Color3.new(0,0,0); tst.Thickness = 0.9; tst.Transparency = 0.2 -- NOTA: borde mas delgado
+    tst.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
 
     toast.Position = UDim2.new(0, 0, 0, -50)
     toast.Visible = true
@@ -983,7 +995,8 @@ function showToast(text, bgColor)
 
     task.delay(3, function()
         if toast and toast.Parent then
-            local outTween = Services.Tweens:Create(toast, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {Position = UDim2.new(0,0,0,-50), BackgroundTransparency = 1, TextTransparency = 1})
+            local outTween = Services.Tweens:Create(toast, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.In), {Position = UDim2.new(0,0,0,-50), TextTransparency = 1})
+            Services.Tweens:Create(tst, TweenInfo.new(0.3), {Transparency = 1}):Play()
             outTween:Play()
             outTween.Completed:Connect(function() toast:Destroy() end)
         end
@@ -2126,7 +2139,7 @@ hLayout.FillDirection=Enum.FillDirection.Horizontal; hLayout.Padding=UDim.new(0,
 hLayout.HorizontalAlignment=Enum.HorizontalAlignment.Center
 
 function createHistoryBtn(imgId)
-    local sz = math.clamp(math.floor((infoW-40)/6),28,44)
+    local sz = math.clamp(math.floor((infoW-40)/4),28,44)
     local btn = Instance.new("ImageButton",historyCont)
     btn.Size=UDim2.fromOffset(sz,sz); btn.BackgroundColor3=toolColors.cards
     btn.BackgroundTransparency=0; btn.Image="rbxassetid://"..imgId; btn.ScaleType=Enum.ScaleType.Fit
@@ -2134,8 +2147,7 @@ function createHistoryBtn(imgId)
     return btn
 end
 
-undoBtn       = createHistoryBtn(iconIds.undo)
-redoBtn       = createHistoryBtn(iconIds.redo)
+-- NOTA (MODIFICADO): undo/redo ya no estan aqui; ahora viven arriba a la derecha (ver PAT_Hist).
 convertBtn    = createHistoryBtn(iconIds.convert)
 negatePanelBtn = createHistoryBtn(iconIds.negate)
 mirrorCopyBtn = createHistoryBtn(iconIds.mirror)
@@ -3188,7 +3200,7 @@ do
             end
             blocks[i] = e
         end
-        return { blocks = blocks, bottom = center.Y - mn.Y, count = #blocks }
+        return { blocks = blocks, bottom = center.Y - mn.Y, count = #blocks, center = center }
     end
 
     function PF.applyCfgVisual(clone, cp, cfg)
@@ -6591,6 +6603,7 @@ local function collectTargets(cutters)
 end
 
 local function destroyBlockSafe(destroyFunc, obj)
+    if PAT_Hist and obj then PAT_Hist.own[obj] = true end -- NOTA: borrado propio, no va al historial
     for attempt = 1, 2 do
         if not obj or not obj.Parent then return true end
         pcall(function() destroyFunc:InvokeServer(obj) end)
@@ -6669,7 +6682,7 @@ local function runNegate(placeFunc, moveFunc, destroyFunc, fillFunc)
             end
 
             if bad then
-                for _, nb in ipairs(newBlocks) do pcall(function() destroyFunc:InvokeServer(nb) end) end
+                for _, nb in ipairs(newBlocks) do if PAT_Hist then PAT_Hist.own[nb] = true end; pcall(function() destroyFunc:InvokeServer(nb) end) end
                 failedBlocks = failedBlocks + 1
             else
                 if not destroyBlockSafe(destroyFunc, container) then
@@ -6845,6 +6858,7 @@ function performConvert(blockTemplate)
             if success and newBlock then
                 if autoResizeOnConvert then task.wait(0.05); invokeResizeVerified(newBlock,tempCF,targetSize) end
                 pcall(function() moveFunc:InvokeServer(newBlock,targetCF) end)
+                if PAT_Hist then PAT_Hist.own[container] = true end
                 task.wait(0.05); pcall(function() destroyFunc:InvokeServer(container) end)
                 task.wait(0.15); if container and container.Parent then pcall(function() destroyFunc:InvokeServer(container) end) end
             end
@@ -6961,20 +6975,507 @@ updateConvertList()
 
 convertBtn.MouseButton1Click:Connect(function() if convertMenu.Visible then closeConvertPanel() else openConvertPanel() end end)
 
-function applyHistory(state, isUndo)
-    if not state or not state.group then return end
-    local current={group={}}
-    for _,sn in ipairs(state.group) do
-        local c=snapshotObject(sn.instance); if c then current.group[#current.group+1]=c end
-    end
-    for _,sn in ipairs(state.group) do restoreSnapshot(sn) end
-    if isUndo then table.insert(redoStack,current) else table.insert(undoStack,current) end
-    updateProxy(); updatePanel(); playUISound()
+-- =====================================================================
+-- HISTORIAL (undo/redo) REDISENADO  -- NOTA (MODIFICADO)
+-- * Los botones undo/redo ya NO estan en el block editor: estan arriba a la derecha, en la linea de la
+--   barra de Roblox (se escalan con la pantalla). Sin nada que deshacer/rehacer -> semitransparentes.
+-- * Tipos de entrada:
+--     grupo   (mover/rotar/escalar con las herramientas del script; ya existia)
+--     delete  (bloque borrado -> se vuelve a crear con color, material, tamano, ajustes y enlaces)
+--     create  (bloques colocados con el script -> undo los quita, redo los vuelve a crear)
+--     paint   (cambio de color/material -> vuelve al original)
+-- * Cada undo/redo muestra un aviso arriba con el cambio hecho.
+-- * Si un bloque se recrea, los pasos viejos que lo mencionan se redirigen al nuevo (tabla alias).
+-- * LIMITE: mover/rotar con herramientas del JUEGO (no del script) no se registra; el repintado usa el remote
+--   FillBlock (argumentos adivinados y verificados; si falla avisa).
+-- =====================================================================
+PAT_Hist = { busy = false, working = false, own = setmetatable({}, {__mode = "k"}), alias = setmetatable({}, {__mode = "k"}), cache = {} }
+do
+local H = PAT_Hist
+local PFm = PAT_PF
+
+H.links = setmetatable({}, {__mode = "k"})   -- [bloque con Link] = {objetivos} (se refresca en segundo plano)
+
+local function resolve(inst)
+    local n = 0
+    while inst and H.alias[inst] and n < 50 do inst = H.alias[inst]; n = n + 1 end
+    return inst
 end
-function doUndo() if #undoStack>0 then local s=table.remove(undoStack); if s then applyHistory(s,true) end end end
-function doRedo() if #redoStack>0 then local s=table.remove(redoStack); if s then applyHistory(s,false) end end end
-undoBtn.MouseButton1Click:Connect(doUndo)
-redoBtn.MouseButton1Click:Connect(doRedo)
+H.resolve = resolve
+
+local function getRoot() return workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") end
+
+local function push(e)
+    table.insert(undoStack, e)
+    if #undoStack > maxUndo then table.remove(undoStack, 1) end
+    redoStack = {}
+end
+H.push = push
+
+local function plural(n, w) return n .. " " .. w .. (n == 1 and "" or "s") end
+
+-- ===== captura / restauracion / borrado de bloques =====
+local function capture(inst)
+    local okc, cap = pcall(PFm.capture, { inst }, true)
+    if not okc or not cap or not cap.center then return nil end
+    -- NOTA (MODIFICADO): enlaces salientes (cache con GetChildLinks + lectura directa) y ENTRANTES
+    -- (otros bloques con Link que apuntaban a este) para poder volver a vincular todo al restaurar.
+    local tg, seen = {}, {}
+    local function addT(t) if t and not seen[t] then seen[t] = true; tg[#tg + 1] = t end end
+    for _, t in ipairs(H.links[inst] or {}) do addT(t) end
+    pcall(function() for _, t in ipairs(PAT_Clone.readTargets(inst, {})) do addT(t) end end)
+    local incoming = {}
+    for g, lst in pairs(H.links) do
+        if g ~= inst and g.Parent then
+            for _, t in ipairs(lst) do if t == inst then incoming[#incoming + 1] = g; break end end
+        end
+    end
+    return { cap = cap, inst = inst, tg = tg, incoming = incoming }
+end
+
+local function restore(recs)
+    local items = {}
+    for _, rec in ipairs(recs) do
+        local blk = rec.cap.blocks[1]
+        local tpl = PAT_Clone.findTemplate(blk.n)
+        local ub, parts = blk.ub and true or false, blk.p
+        if not tpl then tpl = safeBlockPath("Blocks", "Basic", "Block", "Block"); ub = true; parts = nil end
+        if tpl then
+            local mat = Enum.Material.SmoothPlastic
+            pcall(function() mat = Enum.Material[blk.m] end)
+            local spec = {
+                src = blk, name = blk.n, tpl = tpl, color = BrickColor.new(blk.c), material = mat,
+                size = Vector3.new(blk.s[1], blk.s[2], blk.s[3]), useBounds = ub, parts = parts, cfg = blk.g, gate = false
+            }
+            rec.blk = blk
+            items[#items + 1] = { spec = spec, cf = CFrame.new(rec.cap.center) * CFrame.new(unpack(blk.r)) }
+        end
+    end
+    if #items == 0 then return 0 end
+    H.busy = true
+    local okr, created, failed, map = pcall(PAT_Clone.run, items)
+    local made = 0
+    if okr and map then
+        local newOf = {}
+        for _, rec in ipairs(recs) do
+            local n = rec.blk and map[rec.blk]
+            if n then newOf[rec.inst] = n end
+        end
+        local fns = getFunctions()
+        local ul = fns and fns:FindFirstChild("UpdateBlockLink")
+        local fix = {}
+        for _, rec in ipairs(recs) do
+            local old = rec.inst
+            local n = newOf[old]
+            if n then
+                made = made + 1
+                local list = {}
+                for _, t in ipairs(rec.tg) do
+                    local c = newOf[t] or resolve(t)
+                    if c and c.Parent and c ~= n then list[#list + 1] = c end
+                end
+                if ul and #list > 0 then
+                    pcall(function() ul:InvokeServer(n, list) end)
+                    H.links[n] = list
+                end
+                for _, g in ipairs(rec.incoming or {}) do
+                    g = resolve(g)
+                    if g and g.Parent then fix[g] = fix[g] or {}; table.insert(fix[g], n) end
+                end
+                H.alias[old] = n
+                rec.inst = n
+            end
+        end
+        if ul then
+            for g, adds in pairs(fix) do
+                local list, seen = {}, {}
+                for _, t in ipairs(H.links[g] or {}) do
+                    local c = newOf[t] or resolve(t)
+                    if c and c.Parent and not seen[c] then seen[c] = true; list[#list + 1] = c end
+                end
+                for _, n in ipairs(adds) do if not seen[n] then seen[n] = true; list[#list + 1] = n end end
+                pcall(function() ul:InvokeServer(g, list) end)
+                H.links[g] = list
+            end
+        end
+    end
+    task.wait(0.2)
+    H.busy = false
+    return made
+end
+
+local function destroySafe(df, obj)
+    for _ = 1, 2 do
+        if not obj or not obj.Parent then return true end
+        pcall(function() df:InvokeServer(obj) end)
+        for _ = 1, 5 do
+            if not obj.Parent then return true end
+            task.wait(0.06)
+        end
+    end
+    return not (obj and obj.Parent)
+end
+
+local function removeInsts(insts)
+    local recs = {}
+    for _, inst in ipairs(insts) do
+        inst = resolve(inst)
+        if inst and inst.Parent then
+            local r = capture(inst)
+            if r then recs[#recs + 1] = r end
+        end
+    end
+    H.busy = true
+    local fns = getFunctions()
+    local df = fns and fns:FindFirstChild("DestroyBlock")
+    if df then
+        for _, r in ipairs(recs) do
+            H.own[r.inst] = true
+            destroySafe(df, r.inst)
+        end
+    end
+    task.wait(0.1)
+    H.busy = false
+    return recs
+end
+
+-- ===== repintado =====
+local function colorPartOf(inst)
+    if inst:IsA("BasePart") then return inst end
+    return inst:FindFirstChild("ColorPart", true) or inst:FindFirstChildWhichIsA("BasePart", true)
+end
+local function repaint(inst, col, mat)
+    inst = resolve(inst)
+    if not (inst and inst.Parent) then return false end
+    local fns = getFunctions()
+    local fb = fns and fns:FindFirstChild("FillBlock")
+    if not fb then return false end
+    local function okNow()
+        local cp = colorPartOf(inst)
+        return cp and cp.BrickColor == col and cp.Material == mat
+    end
+    if okNow() then return true end
+    local tries = {
+        function() return fb:InvokeServer(inst, col, mat) end,
+        function() return fb:InvokeServer(inst, col) end,
+        function() return fb:InvokeServer({ inst }, col, mat) end,
+        function() return fb:InvokeServer(col, mat, inst) end,
+    }
+    local order = {}
+    if H.fillIdx then order[1] = H.fillIdx end
+    for i = 1, #tries do if i ~= H.fillIdx then order[#order + 1] = i end end
+    for _, i in ipairs(order) do
+        pcall(tries[i])
+        local t0 = tick()
+        while not okNow() and tick() - t0 < 0.6 do task.wait(0.05) end
+        if okNow() then H.fillIdx = i; return true end
+    end
+    return false
+end
+
+-- ===== descripcion de cambios de un grupo =====
+local function describe(oldGroup, newGroup)
+    local mv, ro, rs = 0, 0, 0
+    for i, a in ipairs(oldGroup) do
+        local b = newGroup[i]
+        if b and a.cf and b.cf then
+            if (a.cf.Position - b.cf.Position).Magnitude > 0.01 then mv = mv + 1 end
+            if a.cf.LookVector:Dot(b.cf.LookVector) < 0.99999 or a.cf.UpVector:Dot(b.cf.UpVector) < 0.99999 then ro = ro + 1 end
+            if a.size and b.size and (a.size - b.size).Magnitude > 0.01 then rs = rs + 1 end
+        end
+    end
+    local out = {}
+    if mv > 0 then out[#out + 1] = "moved " .. plural(mv, "block") end
+    if ro > 0 then out[#out + 1] = "rotated " .. plural(ro, "block") end
+    if rs > 0 then out[#out + 1] = "resized " .. plural(rs, "block") end
+    if #out == 0 then return "no visible change" end
+    return table.concat(out, ", ")
+end
+
+local function applyGroup(e, isUndo)
+    local cur = { group = {} }
+    for _, sn in ipairs(e.group) do
+        local inst = resolve(sn.instance)
+        local c = inst and snapshotObject(inst)
+        if c then cur.group[#cur.group + 1] = c end
+    end
+    local text = describe(cur.group, e.group)
+    for _, sn in ipairs(e.group) do
+        local inst = resolve(sn.instance)
+        if inst ~= sn.instance then
+            if inst and inst.Parent then
+                pcall(function() inst:PivotTo(sn.cf) end)
+                pcall(function() syncFilter(inst); forceUpdate(inst, "move") end)
+            end
+        else
+            pcall(restoreSnapshot, sn)
+        end
+    end
+    table.insert(isUndo and redoStack or undoStack, cur)
+    return text
+end
+
+local function applyEntry(e, isUndo)
+    local pre = isUndo and "Undo: " or "Redo: "
+    local other = isUndo and redoStack or undoStack
+    if not e.kind then
+        local text = applyGroup(e, isUndo)
+        updateProxy(); updatePanel()
+        showToast(pre .. text, colorInfo)
+        return
+    end
+    if e.kind == "delete" or e.kind == "create" then
+        local wantPresent = (e.kind == "delete") == isUndo   -- delete+undo => presente; create+redo => presente
+        if wantPresent then
+            local n = restore(e.recs)
+            local list = {}
+            for _, r in ipairs(e.recs) do list[#list + 1] = r.inst end
+            e.insts = list
+            showToast(pre .. (e.kind == "delete" and ("restored " .. plural(n, "deleted block")) or ("placed " .. plural(n, "block") .. " again")), colorInfo)
+            if n > 0 then
+                selectedObjects = list; targetPart = list[1]
+                pcall(function() proxyDirty = true; updateProxy(); updatePanel() end)
+            end
+        else
+            local insts = {}
+            if e.insts then for _, i in ipairs(e.insts) do insts[#insts + 1] = i end
+            else for _, r in ipairs(e.recs or {}) do insts[#insts + 1] = r.inst end end
+            e.recs = removeInsts(insts)
+            e.insts = nil
+            selectedObjects = {}; targetPart = nil
+            pcall(function() if clearH then clearH(true) end end)
+            pcall(updatePanel)
+            showToast(pre .. (e.kind == "delete" and ("deleted " .. plural(#e.recs, "block") .. " again") or ("removed " .. plural(#e.recs, "placed block"))), colorInfo)
+        end
+        table.insert(other, e)
+        return
+    end
+    if e.kind == "paint" then
+        local okN, failN, lastName = 0, 0, ""
+        for _, it in ipairs(e.items) do
+            local col = isUndo and it.col0 or it.col1
+            local mat = isUndo and it.mat0 or it.mat1
+            if repaint(it.inst, col, mat) then
+                okN = okN + 1; lastName = col.Name
+                local cc = H.cache[resolve(it.inst)]
+                if cc then cc.col = col; cc.mat = mat end
+            else failN = failN + 1 end
+        end
+        if okN > 0 then
+            showToast(pre .. "painted " .. plural(okN, "block") .. " " .. lastName .. (failN > 0 and (" (" .. failN .. " failed)") or ""), colorInfo)
+        else
+            showToast(pre .. "could not repaint (paint remote not accepted)", colorEliminarCard)
+        end
+        table.insert(other, e)
+        return
+    end
+end
+
+local function popApply(isUndo)
+    if H.working then return end
+    local stack = isUndo and undoStack or redoStack
+    local e = table.remove(stack)
+    if not e then return end
+    H.working = true
+    task.spawn(function()
+        local ok, err = pcall(applyEntry, e, isUndo)
+        H.working = false
+        if not ok then
+            warn("[PAT history] " .. tostring(err))
+            showToast("History error - step skipped", colorEliminarCard)
+        end
+        playUISound()
+    end)
+end
+function doUndo() popApply(true) end
+function doRedo() popApply(false) end
+
+function H.pushCreate(created)
+    if H.busy or H.working then return end
+    local list = {}
+    for _, i in ipairs(created) do list[#list + 1] = i end
+    if #list > 0 then push({ kind = "create", insts = list }) end
+end
+
+-- ===== vigilancia: borrados y pintura (hechos por el juego) =====
+local pendingDel, delTok, delOverflow = nil, 0, false
+local function flushDelete()
+    local p, ov = pendingDel, delOverflow
+    pendingDel, delOverflow = nil, false
+    if ov or not p or #p == 0 then return end
+    push({ kind = "delete", recs = p })
+end
+local watchedRoot = nil
+local function watchRoot(root)
+    watchedRoot = root
+    track(root.DescendantRemoving:Connect(function(inst)
+        if inst.Parent ~= root then return end
+        H.cache[inst] = nil
+        if H.busy or H.own[inst] then return end
+        if not (inst:IsA("Model") or inst:IsA("BasePart")) then return end
+        pendingDel = pendingDel or {}
+        if #pendingDel >= 300 then delOverflow = true
+        else
+            local r = capture(inst)
+            if r then pendingDel[#pendingDel + 1] = r end
+        end
+        delTok = delTok + 1
+        local tk = delTok
+        task.delay(0.4, function() if delTok == tk then flushDelete() end end)
+    end))
+end
+
+local paintPending, paintTok = nil, 0
+local function flushPaint()
+    local p = paintPending; paintPending = nil
+    if not p then return end
+    local items = {}
+    for _, it in pairs(p) do
+        if it.col0 ~= it.col1 or it.mat0 ~= it.mat1 then items[#items + 1] = it end
+    end
+    if #items > 0 and #items <= 400 then push({ kind = "paint", items = items }) end
+end
+
+task.spawn(function()
+    local list, idx, lastList = {}, 1, 0
+    while MainUI and MainUI.Parent do
+        task.wait(0.15)
+        local root = getRoot()
+        if root and root ~= watchedRoot then watchRoot(root); H.cache = {}; lastList = 0 end
+        if root and not H.busy and not H.working then
+            if tick() - lastList > 2 then list = root:GetChildren(); idx = 1; lastList = tick() end
+            local last = math.min(idx + 249, #list)
+            for i = idx, last do
+                local c = list[i]
+                if c and c.Parent == root then
+                    local cc = H.cache[c]
+                    local cp = (cc and cc.cp) or colorPartOf(c)
+                    if cp and cp.Parent then
+                        local col, mat = cp.BrickColor, cp.Material
+                        if not cc then
+                            H.cache[c] = { cp = cp, col = col, mat = mat }
+                        elseif cc.col ~= col or cc.mat ~= mat then
+                            local conf = c:FindFirstChild("Configuration")
+                            local isGate = conf and conf:FindFirstChild("Link")
+                            if not isGate then
+                                paintPending = paintPending or {}
+                                local it = paintPending[c]
+                                if it then it.col1 = col; it.mat1 = mat
+                                else paintPending[c] = { inst = c, col0 = cc.col, mat0 = cc.mat, col1 = col, mat1 = mat } end
+                                paintTok = paintTok + 1
+                                local tk = paintTok
+                                task.delay(0.6, function() if paintTok == tk then flushPaint() end end)
+                            end
+                            cc.col = col; cc.mat = mat
+                        end
+                    end
+                end
+            end
+            idx = last + 1
+        end
+    end
+end)
+
+-- ===== cache de enlaces (rotando por los bloques con Link) =====
+task.spawn(function()
+    local list, idx, built = {}, 1, 0
+    local stamp = setmetatable({}, {__mode = "k"})
+    while MainUI and MainUI.Parent do
+        task.wait(0.35)
+        local root = getRoot()
+        if root and not H.busy and not H.working then
+            if tick() - built > 6 then
+                list = {}
+                for _, c in ipairs(root:GetChildren()) do
+                    if c:IsA("Model") then
+                        local cf = c:FindFirstChild("Configuration")
+                        if cf and cf:FindFirstChild("Link") then list[#list + 1] = c end
+                    end
+                end
+                idx = 1; built = tick()
+            end
+            local g = list[idx]; idx = idx + 1
+            if g and g.Parent == root and (not stamp[g] or tick() - stamp[g] > 15) then
+                stamp[g] = tick()
+                local fns = getFunctions()
+                local okT, tg = pcall(PAT_Clone.readTargets, g, { gcl = fns and fns:FindFirstChild("GetChildLinks") or nil })
+                if okT and type(tg) == "table" then H.links[g] = tg end
+            end
+        end
+    end
+end)
+
+-- ===== parpadeo de handles al clonar =====
+-- NOTA (MODIFICADO): al copiar/colocar bloques se deselecciona y se vuelve a seleccionar la copia
+-- (los handles parpadean) para que se note que se clono, incluso en la misma posicion.
+function H.blink(created)
+    task.spawn(function()
+        local list = {}
+        for _, i in ipairs(created) do if i and i.Parent then list[#list + 1] = i end end
+        if #list == 0 then return end
+        task.wait(0.06)
+        local prev = currentMode
+        pcall(clearH, true)
+        task.wait(0.2)
+        selectedObjects = list; targetPart = list[1]
+        pcall(function()
+            updateProxy(); outline.LineThickness = outlineThickness; outline.Adornee = proxyPart
+            crosshair.Visible = (not tapToSelectEnabled) and showCrosshair
+            togglePanel(true); updatePanel()
+            if prev == "rotate" then activateRotate() elseif prev == "scale" then activateScale() else activateMove() end
+        end)
+    end)
+end
+
+-- ===== botones arriba a la derecha =====
+local hg = Instance.new("ScreenGui")
+hg.Name = "PAT_HistoryUI"; hg.ResetOnSpawn = false; hg.IgnoreGuiInset = true; hg.DisplayOrder = 2001
+hg.Parent = lp:WaitForChild("PlayerGui")
+trackInst(hg)
+local hrow = Instance.new("Frame", hg)
+hrow.BackgroundTransparency = 1; hrow.AnchorPoint = Vector2.new(1, 0)
+local hl = Instance.new("UIListLayout", hrow)
+hl.FillDirection = Enum.FillDirection.Horizontal; hl.Padding = UDim.new(0, 6)
+hl.HorizontalAlignment = Enum.HorizontalAlignment.Right; hl.SortOrder = Enum.SortOrder.LayoutOrder
+local function mkBtn(order, img)
+    local b = Instance.new("ImageButton", hrow)
+    b.LayoutOrder = order; b.BackgroundColor3 = toolColors.cards; b.BorderSizePixel = 0
+    b.Image = "rbxassetid://" .. img; b.ScaleType = Enum.ScaleType.Fit; b.AutoButtonColor = false
+    Instance.new("UICorner", b).CornerRadius = UDim.new(0, 12)
+    local st = Instance.new("UIStroke", b); st.Color = colorBordeEspecial; st.Thickness = 2
+    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    return b
+end
+undoBtn = mkBtn(1, iconIds.undo)
+redoBtn = mkBtn(2, iconIds.redo)
+local function layoutHist()
+    local vps = cam.ViewportSize
+    local sz = math.clamp(math.floor(vps.Y * 0.075), 34, 52)
+    undoBtn.Size = UDim2.fromOffset(sz, sz); redoBtn.Size = UDim2.fromOffset(sz, sz)
+    hrow.Size = UDim2.fromOffset(sz * 2 + 6, sz)
+    hrow.Position = UDim2.new(1, -math.max(8, math.floor(vps.X * 0.01)), 0, math.max(4, math.floor(sz * 0.12)))
+end
+layoutHist()
+track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(layoutHist))
+local function setState(btn, enabled)
+    -- NOTA (MODIFICADO): solo el icono (decal) se vuelve transparente; el boton conserva su fondo y borde.
+    btn.Active = enabled
+    btn.BackgroundTransparency = 0
+    btn.ImageTransparency = enabled and 0 or 0.65
+end
+undoBtn.MouseButton1Click:Connect(function() if #undoStack > 0 then doUndo() end end)
+redoBtn.MouseButton1Click:Connect(function() if #redoStack > 0 then doRedo() end end)
+task.spawn(function()
+    local lu, lr
+    while hg.Parent do
+        local u, r = #undoStack > 0, #redoStack > 0
+        if u ~= lu then lu = u; setState(undoBtn, u) end
+        if r ~= lr then lr = r; setState(redoBtn, r) end
+        task.wait(0.1)
+    end
+end)
+end
+
 
 previewObject=nil; previewSource=nil; previewKey=nil
 function clearPreview()
@@ -9084,6 +9585,7 @@ function PAT_Clone.run(items)
         end
     end
     if failed > 0 then showToast("Could not copy " .. failed .. " block(s)", colorEliminarCard) end
+    if #created > 0 and PAT_Hist and PAT_Hist.pushCreate then pcall(PAT_Hist.pushCreate, created); if PAT_Hist.blink then pcall(PAT_Hist.blink, created) end end -- NOTA: colocar queda en el historial
     return created, failed, map
 end
 
