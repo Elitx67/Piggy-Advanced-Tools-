@@ -512,6 +512,8 @@ fastBuild = true
 maxUndo = 200
 handleScaleMul = 1.0
 lockCamOnDrag = true
+keepOpaqueWhileTransforming = false
+swapSelectBlocksButtons = false
 toolbarEdge = "bottom"
 selectionColor = Color3.fromHex("00994D")
 
@@ -651,6 +653,7 @@ function isInvisibleBlock(obj)
 end
 
 function setObjectsTransparency(trans)
+    if keepOpaqueWhileTransforming then return end
     for _, obj in ipairs(selectedObjects) do
         if obj:IsA("BasePart") then
             if not isInvisibleBlock(obj) then obj.Transparency = trans; obj.CastShadow = false end
@@ -7353,6 +7356,13 @@ createToggle("selection outline",showOutline,function(v) showOutline=v; if not v
 createToggle("always snap (no ctrl needed)",alwaysSnap,function(v) alwaysSnap=v end)
 createToggle("show coordinates",showCoords,function(v) showCoords=v end)
 createToggle("lock camera while dragging",lockCamOnDrag,function(v) lockCamOnDrag=v; if not v then unlockCamera() end end)
+createToggle("keep blocks opaque while transforming",keepOpaqueWhileTransforming,function(v)
+    keepOpaqueWhileTransforming = v
+end)
+createToggle("swap select and blocks buttons",swapSelectBlocksButtons,function(v)
+    swapSelectBlocksButtons = v
+    if applySelectBlocksSwap then applySelectBlocksSwap() end
+end)
 
 do
     local toolbarCard=Instance.new("Frame",scroll); toolbarCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 110 or 100); toolbarCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",toolbarCard).CornerRadius=UDim.new(0,12)
@@ -8048,7 +8058,7 @@ function tryTapSelect(pos)
     elseif currentMode=="select" then enterSelectMode() end
 end
 
-createTool(iconIds.select,function()
+selectToolBtn = createTool(iconIds.select,function()
     playUISound()
     if textPanel and textPanel.Visible and closeTextPanelFn then closeTextPanelFn() end
     if not tapToSelectEnabled then
@@ -8556,10 +8566,30 @@ createTool(iconIds.scale,activateScale)
 negatePanelBtn.MouseButton1Click:Connect(function() if negateMenu.Visible then closeNegatePanel() else openNegatePanel() end end)
 createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettingsPanel() else openSettingsPanel() end end)
 
+toolbarButtonOrder = nil
+function applySelectBlocksSwap()
+    if not toolbarButtonOrder or not selectToolBtn or not blocksToolBtn then return end
+    local ordered = {}
+    for i, button in ipairs(toolbarButtonOrder) do ordered[i] = button end
+    if swapSelectBlocksButtons then
+        local selectIndex, blocksIndex
+        for i, button in ipairs(ordered) do
+            if button == selectToolBtn then selectIndex = i end
+            if button == blocksToolBtn then blocksIndex = i end
+        end
+        if selectIndex and blocksIndex then
+            ordered[selectIndex], ordered[blocksIndex] = ordered[blocksIndex], ordered[selectIndex]
+        end
+    end
+    for i, button in ipairs(ordered) do
+        if button and button.Parent == toolBar then button.LayoutOrder = i end
+    end
+end
+
 do
-    local bb = createTool("0", function() playUISound(); PAT_BP.toggle() end)
-    bb.Name = "PAT_BlocksBtn"; bb.Image = "rbxassetid://" .. iconIds.blocks; bb.LayoutOrder = -10
-    bb.ImageTransparency = 0; bb.ScaleType = Enum.ScaleType.Fit
+    blocksToolBtn = createTool("0", function() playUISound(); PAT_BP.toggle() end)
+    blocksToolBtn.Name = "PAT_BlocksBtn"; blocksToolBtn.Image = "rbxassetid://" .. iconIds.blocks; blocksToolBtn.LayoutOrder = -10
+    blocksToolBtn.ImageTransparency = 0; blocksToolBtn.ScaleType = Enum.ScaleType.Fit
     layout.SortOrder = Enum.SortOrder.LayoutOrder
 end
 
@@ -8578,6 +8608,25 @@ alignEditorBtn.MouseButton1Click:Connect(function()
     end
     if alignMenu.Visible then closeAlignPanel() else openAlignPanel() end
 end)
+
+toolbarButtonOrder = {}
+do
+    local children = toolBar:GetChildren()
+    local childIndex = {}
+    for i, child in ipairs(children) do childIndex[child] = i end
+    local buttons = {}
+    for _, child in ipairs(children) do
+        if child:IsA("ImageButton") then buttons[#buttons + 1] = child end
+    end
+    table.sort(buttons, function(a, b)
+        if a.LayoutOrder == b.LayoutOrder then
+            return (childIndex[a] or 0) < (childIndex[b] or 0)
+        end
+        return a.LayoutOrder < b.LayoutOrder
+    end)
+    for i, button in ipairs(buttons) do toolbarButtonOrder[i] = button end
+    applySelectBlocksSwap()
+end
 
 toolBtnList={}
 do
