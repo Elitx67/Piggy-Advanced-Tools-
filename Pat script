@@ -2096,6 +2096,27 @@ plBtn.ScaleType = Enum.ScaleType.Fit
 plBtn.BorderSizePixel = 0
 Instance.new("UICorner", plBtn).CornerRadius = UDim.new(0,10)
 
+-- NOTA (MODIFICADO): boton del remoto (icono 72568322933920) junto a Player List.
+remoteBtn = Instance.new("ImageButton", topToolRow)
+remoteBtn.Name = "PAT_RemoteBtn"
+remoteBtn.Size = UDim2.fromOffset(ttRowH, ttRowH)
+remoteBtn.BackgroundColor3 = toolColors.cards
+remoteBtn.Image = "rbxassetid://72568322933920"
+remoteBtn.ScaleType = Enum.ScaleType.Fit
+remoteBtn.BorderSizePixel = 0
+Instance.new("UICorner", remoteBtn).CornerRadius = UDim.new(0,10)
+remoteBtn.MouseButton1Click:Connect(function()
+    playUISound()
+    if PAT_Remote and PAT_Remote.setEnabled then PAT_Remote.setEnabled(not PAT_Remote.enabled) end
+end)
+do -- 6 botones deben caber en el ancho del panel
+    local fit = math.floor((infoW - 5*4 - 8) / 6)
+    local sz = math.max(28, math.min(ttRowH, fit))
+    for _, ch in ipairs(topToolRow:GetChildren()) do
+        if ch:IsA("GuiButton") then ch.Size = UDim2.fromOffset(sz, sz) end
+    end
+end
+
 historyCont = Instance.new("Frame",infoContent)
 historyCont.LayoutOrder = 5
 historyCont.Size = UDim2.new(1,0,0,44)
@@ -3170,6 +3191,41 @@ do
         return { blocks = blocks, bottom = center.Y - mn.Y, count = #blocks }
     end
 
+    function PF.applyCfgVisual(clone, cp, cfg)
+        local conf = clone:FindFirstChild("Configuration")
+        local target = cp
+        if not (target and target:IsA("BasePart")) then
+            target = clone:IsA("BasePart") and clone or clone:FindFirstChildWhichIsA("BasePart", true)
+        end
+        for k, v in pairs(cfg) do
+            local cv = conf and conf:FindFirstChild(k)
+            if cv and cv:IsA("ValueBase") and type(v) ~= "table" then pcall(function() cv.Value = v end) end
+            local kl = string.lower(k)
+            if target and type(v) == "number" then
+                if string.find(kl, "transparen", 1, true) then target.Transparency = math.clamp(v, 0, 1)
+                elseif string.find(kl, "reflect", 1, true) then target.Reflectance = math.clamp(v, 0, 1) end
+            elseif target and type(v) == "string" and v ~= "" then
+                local id = string.match(v, "%d%d%d%d%d+")
+                local isImg = string.find(kl, "image", 1, true) or string.find(kl, "decal", 1, true)
+                    or string.find(kl, "textur", 1, true) or string.find(kl, "picture", 1, true)
+                    or string.find(kl, "icon", 1, true) or kl == "id" or string.find(kl, "assetid", 1, true)
+                if id and isImg then
+                    local asset = "rbxassetid://" .. id
+                    local done = false
+                    for _, d in ipairs(clone:GetDescendants()) do
+                        if d:IsA("Decal") or d:IsA("Texture") then d.Texture = asset; done = true
+                        elseif d:IsA("ImageLabel") or d:IsA("ImageButton") then d.Image = asset; done = true end
+                    end
+                    if not done then
+                        for _, face in ipairs({ Enum.NormalId.Front, Enum.NormalId.Back, Enum.NormalId.Left, Enum.NormalId.Right, Enum.NormalId.Top, Enum.NormalId.Bottom }) do
+                            local dc = Instance.new("Decal"); dc.Face = face; dc.Texture = asset; dc.Parent = target
+                        end
+                    end
+                end
+            end
+        end
+    end
+
     function PF.populate(model, blocks, limit, ghost, outMap)
         local made = 0
         for i, e in ipairs(blocks) do
@@ -3213,6 +3269,9 @@ do
                     cp.BrickColor = col
                     pcall(function() cp.Material = Enum.Material[e.m] end)
                 end
+                -- NOTA (MODIFICADO): el preview ahora refleja los AJUSTES guardados (imagen/decal/textura,
+                -- transparencia, reflectancia...) en vez de mostrar solo el modelo simple.
+                if e.g then pcall(PF.applyCfgVisual, clone, cp, e.g) end
                 if e.iv then
                     if clone:IsA("BasePart") then clone.Transparency = 1 end
                     for _, d in ipairs(clone:GetDescendants()) do
@@ -3658,7 +3717,10 @@ do
         pcall(clearH, true)
 
         local function killGhost() PAT_Ghost.detach(); pcall(function() ghost:Destroy() end) end
-        PAT_Ghost.start(ghost, bounds, "prefab", function()
+        -- NOTA (MODIFICADO): por defecto el prefab se CREA primero y luego se edita (tamano, ajustes, mover)
+        -- con las herramientas normales. El preview fantasma antiguo queda tras el ajuste "preview before placing".
+        local previewFirst = PAT_Set.data["t:place without preview"] ~= true
+        local function confirmPlace()
             local base = ghost:GetPivot() * CFrame.new(-off)
             local cfs = {}
             for e, c in pairs(gmap) do
@@ -3675,10 +3737,17 @@ do
                 if not ok then
                     warn("Prefab place error: " .. tostring(err))
                     showToast("Could not place the prefab", colorEliminarCard)
+                else
+                    if not previewFirst then
+                        pcall(function() if activateMove then activateMove() end end)
+                        showToast("Placed - now resize, edit settings or move it", colorInfo)
+                    end
                 end
                 PF.busy = false
             end)
-        end, function()
+        end
+        if not previewFirst then confirmPlace(); return end
+        PAT_Ghost.start(ghost, bounds, "prefab", confirmPlace, function()
             killGhost()
             showToast("Prefab preview cancelled", colorInactivo)
         end)
@@ -4205,6 +4274,20 @@ do
 
         pcall(clearH, true)
         local function kill() PAT_Ghost.detach(); pcall(function() ghost:Destroy() end) end
+        -- NOTA (MODIFICADO): por defecto el bloque se CREA primero y luego se cambia tamano, ajustes y posicion
+        -- con el editor. El preview fantasma antiguo queda tras el ajuste "preview before placing".
+        if PAT_Set.data["t:place without preview"] == true then
+            local cf0 = (clone:IsA("BasePart") and clone.CFrame) or PAT_Clone.refCF(clone, item.name)
+            kill()
+            local okp, resp = pcall(BP.place, item, cf0)
+            if okp and resp then
+                pcall(function() if activateMove then activateMove() end end)
+                showToast("Placed - now resize, edit settings or move it", colorInfo)
+            else
+                showToast("Could not place the block", colorEliminarCard)
+            end
+            return
+        end
         PAT_Ghost.start(ghost, bounds, "prefab", function()
             local cf = (clone:IsA("BasePart") and clone.CFrame) or PAT_Clone.refCF(clone, item.name)
             local center = ghost:GetPivot().Position
@@ -5332,46 +5415,142 @@ local ok, err = pcall(function()
         return p
     end
 
+    -- =====================================================================
+    -- NOTA (MODIFICADO): TODOS los handles de Redupe son los CUSTOM del script, ya no los de Roblox:
+    --   mover   = ArrowDragger (mismo handle que la herramienta Move / el fantasma de prefabs)
+    --   rotar   = RotateDraggerV2 (mismo handle que la herramienta Rotate)
+    --   escalar = esferas SphereHandleAdornment (mismo handle que la herramienta Scale)
+    -- Cualquier handle nuevo que se anada al script debe usar estos mismos custom (no Handles/ArcHandles).
+    -- =====================================================================
     local hPart = Instance.new("Part")
     hPart.Name = "PAT_RD_HandlePart"; hPart.Anchored = true; hPart.CanCollide = false; hPart.CanQuery = false
     hPart.CanTouch = false; hPart.Transparency = 1; hPart.Size = Vector3.new(1, 1, 1); hPart.Parent = workspace
     trackInst(hPart)
     local aPart = hPart:Clone(); aPart.Name = "PAT_RD_ArcPart"; aPart.Parent = workspace; trackInst(aPart)
-    local handles, arcs
-    pcall(function()
-        handles = Instance.new("Handles"); handles.Style = Enum.HandlesStyle.Movement; handles.Color3 = colorInfo
-        handles.Visible = false; handles.Parent = TopUI; trackInst(handles)
-        arcs = Instance.new("ArcHandles"); arcs.Color3 = Color3.fromHex("66FF66"); arcs.Visible = false; arcs.Parent = TopUI; trackInst(arcs)
-    end)
-    local dragStart, dragRot
+    local sPart = hPart:Clone(); sPart.Name = "PAT_RD_ScalePart"; sPart.Parent = workspace; trackInst(sPart)
+    RD.handleMode = "move"
+    local moveD, rotD
+    local sphereList = {}
+    local curPivot = CFrame.new()
+    local dragStart, dragRot, dragScale
     local dirty = true
     local function markDirty() dirty = true end
     local function setBox(key, v) V[key] = fmt(v); if boxes[key] then boxes[key].Text = V[key] end; saveVals(); markDirty() end
-    local function snapV(d) if cfg.snap and cfg.snap > 0 then return math.round(d / cfg.snap) * cfg.snap end return d end
-    pcall(function()
-        handles.MouseButton1Down:Connect(function()
-            dragStart = { ox = num("ox", 0), oy = num("oy", 0), oz = num("oz", 0) }
-        end)
-        handles.MouseDrag:Connect(function(face, dist)
-            if not dragStart then return end
-            local n = Vector3.FromNormalId(face)
-            local d = snapV(dist)
-            if n.X ~= 0 then setBox("ox", dragStart.ox + d * n.X) end
-            if n.Y ~= 0 then setBox("oy", dragStart.oy + d * n.Y) end
-            if n.Z ~= 0 then setBox("oz", dragStart.oz + d * n.Z) end
-        end)
-        arcs.MouseButton1Down:Connect(function()
-            dragRot = { rx = num("rx", 0), ry = num("ry", 0), rz = num("rz", 0) }
-        end)
-        arcs.MouseDrag:Connect(function(axis, rel)
-            if not dragRot then return end
-            local deg = math.deg(rel)
-            if cfg.snapAng and cfg.snapAng > 0 then deg = math.round(deg / cfg.snapAng) * cfg.snapAng end
-            if axis == Enum.Axis.X then setBox("rx", dragRot.rx + deg)
-            elseif axis == Enum.Axis.Y then setBox("ry", dragRot.ry + deg)
-            else setBox("rz", dragRot.rz + deg) end
-        end)
-    end)
+    local function snapV(d) if cfg.snap and cfg.snap > 0 then return math.floor(d / cfg.snap + 0.5) * cfg.snap end return d end
+
+    local function ensureHandles()
+        if not moveD then
+            moveD = ArrowDragger.new()
+            moveD:SetParent(MainUI)
+            moveD.MouseButton1Down:Connect(function()
+                lastHandleDownTick = tick(); lockCamera()
+                dragStart = { o = Vector3.new(num("ox", 0), num("oy", 0), num("oz", 0)), cf = hPart.CFrame, pivot = curPivot }
+            end)
+            moveD.MouseDrag:Connect(function(normalId, d)
+                if not dragStart then return end
+                local dirWorld = useGlobalSpace and normalId or dragStart.cf:VectorToWorldSpace(normalId)
+                local v = (cfg.space == "global") and dirWorld or dragStart.pivot:VectorToObjectSpace(dirWorld)
+                local n = dragStart.o + v * snapV(d)
+                setBox("ox", n.X); setBox("oy", n.Y); setBox("oz", n.Z)
+            end)
+            moveD.MouseButton1Up:Connect(function() dragStart = nil; unlockCamera() end)
+        end
+        if not rotD then
+            rotD = RotateDraggerV2.new(Enum.Axis:GetEnumItems())
+            rotD:SetParent(VisualFolder)
+            rotD.MouseButton1Down:Connect(function()
+                lastHandleDownTick = tick(); lockCamera()
+                dragRot = { rx = num("rx", 0), ry = num("ry", 0), rz = num("rz", 0) }
+            end)
+            rotD.MouseDrag:Connect(function(axis, angle)
+                if not dragRot then return end
+                local st = math.rad((cfg.snapAng and cfg.snapAng > 0) and cfg.snapAng or 1)
+                local deg = math.deg(math.floor(angle / st + 0.5) * st)
+                if axis == Enum.Axis.X then setBox("rx", dragRot.rx + deg)
+                elseif axis == Enum.Axis.Y then setBox("ry", dragRot.ry + deg)
+                else setBox("rz", dragRot.rz + deg) end
+            end)
+            rotD.MouseButton1Up:Connect(function() dragRot = nil; unlockCamera() end)
+        end
+        if #sphereList == 0 then
+            for _, face in ipairs(Enum.NormalId:GetEnumItems()) do
+                local dirv = Vector3.fromNormalId(face)
+                local handle = Instance.new("SphereHandleAdornment", SphereHandlesFolder)
+                handle.AlwaysOnTop = true; handle.ZIndex = 10; handle.Visible = false
+                handle:SetAttribute("Direction", dirv)
+                local hit = Instance.new("SphereHandleAdornment", SphereHandlesFolder)
+                hit.AlwaysOnTop = true; hit.ZIndex = 9; hit.Visible = false; hit.Transparency = 1
+                local st = { hover = false, down = false }
+                updateSphereVisual(handle, DRAGGER_STATES.None)
+                local function enter() st.hover = true; updateSphereVisual(handle, DRAGGER_STATES.Hovering) end
+                local function leave() st.hover = false; updateSphereVisual(handle, st.down and DRAGGER_STATES.Dragging or DRAGGER_STATES.None) end
+                handle.MouseEnter:Connect(enter); hit.MouseEnter:Connect(enter)
+                handle.MouseLeave:Connect(leave); hit.MouseLeave:Connect(leave)
+                local function begin()
+                    if dragScale then return end
+                    lastHandleDownTick = tick(); lockCamera()
+                    st.down = true; updateSphereVisual(handle, DRAGGER_STATES.Dragging)
+                    local key = (math.abs(dirv.X) > 0.5) and "sx" or ((math.abs(dirv.Y) > 0.5) and "sy" or "sz")
+                    local startV = num(key, 0)
+                    local origin = sPart.Position
+                    local worldDir = sPart.CFrame:VectorToWorldSpace(dirv)
+                    local conn, rel
+                    dragScale = true
+                    conn = Services.UserInput.InputChanged:Connect(function(input)
+                        if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+                            local okd, dist = computeDraggedDistance(origin, worldDir, inputRay(input.Position))
+                            if okd then setBox(key, startV + snapV(dist)) end
+                        end
+                    end)
+                    rel = Services.UserInput.InputEnded:Connect(function(input)
+                        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                            st.down = false; dragScale = nil; unlockCamera()
+                            updateSphereVisual(handle, st.hover and DRAGGER_STATES.Hovering or DRAGGER_STATES.None)
+                            conn:Disconnect(); rel:Disconnect()
+                        end
+                    end)
+                end
+                handle.MouseButton1Down:Connect(begin); hit.MouseButton1Down:Connect(begin)
+                sphereList[#sphereList + 1] = { h = handle, hit = hit, dir = dirv }
+            end
+        end
+    end
+
+    local function hideHandles()
+        if moveD then moveD:SetAdornee(nil) end
+        if rotD then rotD:SetAdornee(nil) end
+        for _, e in ipairs(sphereList) do e.h.Adornee = nil; e.h.Visible = false; e.hit.Adornee = nil; e.hit.Visible = false end
+    end
+    RD.refreshPalette = function()
+        pcall(function() if moveD then moveD:SetAdornee(nil); moveD:Destroy() end end)
+        pcall(function() if rotD then rotD:SetAdornee(nil); rotD:Destroy() end end)
+        moveD = nil; rotD = nil
+        markDirty()
+    end
+
+    -- esferas de escala (misma logica de tamano/posicion que la herramienta Scale)
+    track(Services.Run.RenderStepped:Connect(function()
+        if #sphereList == 0 then return end
+        if not (RD.isOpen and RD.sphereOn and RD.mode == "seq") then
+            for _, e in ipairs(sphereList) do e.h.Visible = false; e.hit.Visible = false end
+            return
+        end
+        local pcf, psz = sPart.CFrame, sPart.Size
+        local camPos = cam.CFrame.Position
+        local sinFov = math.sin(math.rad(cam.FieldOfView))
+        for _, e in ipairs(sphereList) do
+            local worldPos = computeHandleOffset(pcf, psz, e.dir, nil).Position
+            local dist = (camPos - worldPos).Magnitude
+            local sf = sinFov * dist * 0.05
+            local radial = worldPos - pcf.Position
+            local outDir = radial.Magnitude > 0.001 and radial.Unit or pcf:VectorToWorldSpace(e.dir)
+            local rel = pcf:ToObjectSpace(CFrame.new(worldPos + outDir * sf * 0.4))
+            e.h.Adornee = sPart; e.h.Visible = true
+            e.h.Color3 = getResizeColor(e.dir)
+            e.h.CFrame = rel; e.h.Radius = (e.h:GetAttribute("CurrentScale") or 0.4) * sf
+            e.hit.Adornee = sPart; e.hit.Visible = true; e.hit.CFrame = rel; e.hit.Radius = (IS_MOBILE and 1.1 or 0.7) * sf
+        end
+    end))
 
     local statusLbl
     local function refreshAll()
@@ -5379,22 +5558,19 @@ local ok, err = pcall(function()
         local sel = gatherSel()
         if not RD.isOpen or RD.tab ~= "duplicate" and RD.tab ~= "wedge" then
             hidePrev()
-            if handles then handles.Visible = false; handles.Adornee = nil end
-            if arcs then arcs.Visible = false; arcs.Adornee = nil end
+            hideHandles(); RD.sphereOn = false
             return
         end
         if #sel == 0 then
             hidePrev()
-            if handles then handles.Visible = false end
-            if arcs then arcs.Visible = false end
+            hideHandles(); RD.sphereOn = false
             if statusLbl then statusLbl.Text = "select one or more blocks first" end
             return
         end
         local pivotCF, psize = pivotOf(sel)
         if RD.tab == "wedge" then
             for _, p in ipairs(pool) do p.Parent = nil end
-            if handles then handles.Visible = false end
-            if arcs then arcs.Visible = false end
+            hideHandles(); RD.sphereOn = false
             if not wedgePrev then
                 wedgePrev = Instance.new("WedgePart")
                 wedgePrev.Anchored = true; wedgePrev.CanCollide = false; wedgePrev.CanQuery = false; wedgePrev.CanTouch = false
@@ -5426,21 +5602,24 @@ local ok, err = pcall(function()
             statusLbl.Text = string.format("%d copies x %d blocks = %d new blocks%s", #list, #sel, #list * #sel,
                 (cfg.live and used < #list * #sel) and ("  (preview limited to " .. cfg.maxPrev .. ")") or "")
         end
-        if handles and arcs then
-            if cfg.handles and list[1] then
-                local first = list[1]
-                local hcf = (cfg.space == "global") and CFrame.new((pivotCF * first.G).Position) or (pivotCF * first.G)
-                hPart.CFrame = hcf; hPart.Size = Vector3.new(math.max(psize.X, 1), math.max(psize.Y, 1), math.max(psize.Z, 1))
-                handles.Adornee = hPart; handles.Visible = true
-                local P = Vector3.new(num("px", 0), num("py", 0), num("pz", 0))
-                aPart.CFrame = pivotCF * CFrame.new(P)
-                local m = math.max(psize.X, psize.Y, psize.Z, 2) + 2
-                aPart.Size = Vector3.new(m, m, m)
-                arcs.Adornee = aPart; arcs.Visible = (RD.mode ~= "array")
-                handles.Visible = true
-            else
-                handles.Visible = false; arcs.Visible = false
-            end
+        curPivot = pivotCF
+        if cfg.handles and list[1] then
+            ensureHandles()
+            local first = list[1]
+            local hm = (RD.mode == "array") and "move" or RD.handleMode
+            local hcf = (cfg.space == "global") and CFrame.new((pivotCF * first.G).Position) or (pivotCF * first.G)
+            local fsz = Vector3.new(math.max(psize.X * first.f.X, 1), math.max(psize.Y * first.f.Y, 1), math.max(psize.Z * first.f.Z, 1))
+            hPart.CFrame = hcf; hPart.Size = fsz
+            local P = Vector3.new(num("px", 0), num("py", 0), num("pz", 0))
+            aPart.CFrame = pivotCF * CFrame.new(P)
+            local m = math.max(psize.X, psize.Y, psize.Z, 2) + 2
+            aPart.Size = Vector3.new(m, m, m)
+            sPart.CFrame = pivotCF * first.G; sPart.Size = fsz
+            moveD:SetAdornee(hm == "move" and hPart or nil)
+            rotD:SetAdornee(hm == "rotate" and aPart or nil)
+            RD.sphereOn = (hm == "scale")
+        else
+            hideHandles(); RD.sphereOn = false
         end
     end
     RD.refresh = markDirty
@@ -5873,7 +6052,22 @@ local ok, err = pcall(function()
         b.Text = "space: " .. cfg.space; saveCfg(); markDirty()
     end, 30)
     toggleRow(pd, "live preview", function() return cfg.live end, function(v) cfg.live = v end)
-    toggleRow(pd, "3D handles", function() return cfg.handles end, function(v) cfg.handles = v end)
+    toggleRow(pd, "3D handles (custom)", function() return cfg.handles end, function(v) cfg.handles = v end)
+    local hmRow, hmGrid = rowOf(pd, 30)
+    hmGrid.CellSize = UDim2.new(1 / 3, -4, 1, 0)
+    local hmBtns = {}
+    local function refreshHm()
+        for id, b in pairs(hmBtns) do b.BackgroundColor3 = (RD.handleMode == id) and colorActivo or colorRow end
+        markDirty()
+    end
+    for i, id in ipairs({ "move", "rotate", "scale" }) do
+        local b = Instance.new("TextButton", hmRow)
+        b.LayoutOrder = i; b.Text = "handle: " .. id; b.Font = Enum.Font.GothamBold; b.TextSize = 11; b.TextColor3 = TEXT_COLOR; b.BorderSizePixel = 0
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
+        hmBtns[id] = b
+        b.MouseButton1Click:Connect(function() playUISound(); RD.handleMode = id; refreshHm() end)
+    end
+    refreshHm()
     statusLbl = textBlock(pd, "", 30)
     button(pd, "CREATE COPIES  (Ctrl+Enter)", colorActivo, function() RD.create() end, 40)
     button(pd, "reset values", toolColors.cards, function()
@@ -5973,7 +6167,7 @@ local ok, err = pcall(function()
     textBlock(pt, table.concat({
         "1. Select one or more blocks (multi-select works).",
         "2. DUPLICATE tab: set the number of copies and the per-copy offset, rotation and resize. Every copy repeats the step, so copy 3 is moved/rotated/resized 3 times.",
-        "3. The blue boxes are the live preview. Drag the 3D arrows to change the offset and the arcs to change the rotation.",
+        "3. The blue boxes are the live preview. Use the CUSTOM handles (pick move / rotate / scale under the handle buttons): arrows change the offset, rings the rotation, spheres the resize per copy.",
         "4. Rotation accepts expressions: /17 means 360/17 degrees. 'circle Y' builds a full ring from the angular division.",
         "5. ARRAY mode builds an X x Y x Z grid using the spacing values.",
         "6. Press CREATE COPIES. Everything can be undone with Ctrl+Z.",
@@ -6012,8 +6206,7 @@ local ok, err = pcall(function()
         RD.isOpen = false
         win.Visible = false
         hidePrev()
-        if handles then handles.Visible = false end
-        if arcs then arcs.Visible = false end
+        hideHandles(); RD.sphereOn = false
         if PAT_RA and PAT_RA.active and PAT_RA.cancel then pcall(PAT_RA.cancel) end
         resizeAlignEditorBtn.BackgroundColor3 = toolColors.cards
     end
@@ -7283,6 +7476,7 @@ function killUI()
     pcall(function() if visualDraggers.move then visualDraggers.move:Destroy(); visualDraggers.move=nil end end)
     pcall(clearNegateMarks)
     pcall(destroyTextPreview)
+    pcall(function() if PAT_NC and PAT_NC.shutdown then PAT_NC.shutdown() end end) -- NOTA: restaura el noclip del juego
     unlockCamera()
     pcall(function() local env=(getgenv and getgenv()) or _G; if env.PAT_CLEANUP then env.PAT_CLEANUP() end end)
     pcall(function() MainUI:Destroy() end)
@@ -7341,11 +7535,950 @@ do
         paletteBtn.Text = handleColorPalette
         PAT_Set.set("palette", handleColorPalette)
         if PAT_Ghost and PAT_Ghost.refreshPalette then PAT_Ghost.refreshPalette() end
+        if PAT_RD and PAT_RD.refreshPalette then pcall(PAT_RD.refreshPalette) end
         playUISound()
         if visualDraggers.move then visualDraggers.move:Destroy(); visualDraggers.move = nil; if currentMode == "move" then activateMove() end end
     end)
 end
 
+-- =====================================================================
+-- FLY NOCLIP (panel rediseñado)  -- NOTA (MODIFICADO)
+-- * Se activa/desactiva desde SETTINGS ("fly noclip panel"). Apagado = no hay panel ni atajos.
+-- * "Free move" ya NO es un toggle: siempre esta encendido mientras el noclip esta activo.
+-- * El noclip ORIGINAL del juego NO se borra ni se elimina: solo se ESCONDE (script Noclip
+--   deshabilitado + boton/flag del juego ocultos) mientras este panel esta activo, y se RESTAURA
+--   exactamente como estaba al apagar el ajuste o cerrar el script.
+-- * Atajos (PC): doble toque a Space o la tecla V = noclip, Space = subir, LeftShift (o C) = bajar.
+--   (N queda libre: en este script N es el modo "mark/negate".)
+-- =====================================================================
+PAT_NC = { enabled = false, flying = false }
+do
+local NC = PAT_NC
+local ok, err = pcall(function()
+    local Players = Services.Players
+    local RunService = Services.Run
+    local UIS = Services.UserInput
+    local TWN = Services.Tweens
+    local RS = Services.Replicated
+
+    for _, g in ipairs(lp.PlayerGui:GetChildren()) do
+        if g.Name == "PAT_NoclipUI" then g:Destroy() end
+    end
+
+    local noclipSpeed = tonumber(PAT_Set.data.ncSpeed) or 50
+    local verticalSpeed = tonumber(PAT_Set.data.ncVSpeed) or 50
+    local jumpCooldown, lastJumpTap, doubleTapWindow = false, 0, 0.35
+    local upHeld, downHeld = false, false
+    local idleTrack, savedAnimateDisabled = nil, nil
+    local savedCollideMap = {}
+    local refreshUi
+
+    -- ===== esconder / restaurar el noclip del juego (NO se borra nada) =====
+    local savedNative = {}   -- [instancia] = { prop = valor original }
+    local function remember(inst, prop)
+        savedNative[inst] = savedNative[inst] or {}
+        if savedNative[inst][prop] == nil then savedNative[inst][prop] = inst[prop] end
+    end
+    local function hideNative()
+        pcall(function()
+            local ps = lp:FindFirstChild("PlayerScripts")
+            local sp = game:FindFirstChild("StarterPlayer")
+            local ssp = sp and sp:FindFirstChild("StarterPlayerScripts")
+            for _, holder in ipairs({ ps, ssp }) do
+                local sc = holder and holder:FindFirstChild("Noclip")
+                if sc and (sc:IsA("LocalScript") or sc:IsA("Script")) then remember(sc, "Disabled"); sc.Disabled = true end
+            end
+            local flag = RS:FindFirstChild("NoclipEnabled")
+            if flag and flag:IsA("ValueBase") then remember(flag, "Value"); flag.Value = false end
+            for _, gname in ipairs({ "BuildModeGui", "BuildGui" }) do
+                local bg = lp.PlayerGui:FindFirstChild(gname)
+                local mb = bg and bg:FindFirstChild("MobileButtons")
+                local ng = mb and mb:FindFirstChild("NoclipGui")
+                if ng then
+                    if ng:IsA("GuiObject") then remember(ng, "Visible"); ng.Visible = false end
+                    for _, d in ipairs(ng:GetDescendants()) do
+                        if d:IsA("GuiObject") then remember(d, "Visible"); d.Visible = false end
+                    end
+                end
+                local cp = bg and bg:FindFirstChild("Frame") and bg.Frame:FindFirstChild("SettingsMenu")
+                cp = cp and cp:FindFirstChild("Settings") and cp.Settings:FindFirstChild("SettingsPages")
+                cp = cp and cp:FindFirstChild("ControlPage")
+                local cf = cp and cp:FindFirstChild("NoclipEnabled")
+                if cf and cf:IsA("ValueBase") then remember(cf, "Value"); cf.Value = false end
+            end
+        end)
+    end
+    local function restoreNative()
+        for inst, props in pairs(savedNative) do
+            if inst and inst.Parent then
+                for prop, val in pairs(props) do pcall(function() inst[prop] = val end) end
+            end
+        end
+        savedNative = {}
+    end
+
+    -- ===== logica de vuelo (del script original; free move siempre activo) =====
+    local function ensureJumpEnabled(hum) if hum then hum:SetStateEnabled(Enum.HumanoidStateType.Jumping, true) end end
+    local function captureAndDisableCollide(character)
+        savedCollideMap = {}
+        if not character then return end
+        for _, o in ipairs(character:GetDescendants()) do
+            if o:IsA("BasePart") then savedCollideMap[o] = o.CanCollide; o.CanCollide = false end
+        end
+    end
+    local function restorePartsCanCollide()
+        for part, st in pairs(savedCollideMap) do
+            if part and part.Parent and part:IsA("BasePart") then part.CanCollide = st end
+        end
+        savedCollideMap = {}
+    end
+    local function setRootAnchored(root, state) if root then root.Anchored = state end end
+    local function stopIdlePose(character)
+        if idleTrack then pcall(function() idleTrack:Stop(0.1); idleTrack:Destroy() end); idleTrack = nil end
+        if character then
+            local an = character:FindFirstChild("Animate")
+            if an and (an:IsA("LocalScript") or an:IsA("Script")) and savedAnimateDisabled ~= nil then an.Disabled = savedAnimateDisabled end
+        end
+        savedAnimateDisabled = nil
+    end
+    local function startIdlePose(character, hum)
+        if not character or not hum then return end
+        local an = character:FindFirstChild("Animate")
+        if an and (an:IsA("LocalScript") or an:IsA("Script")) then
+            if savedAnimateDisabled == nil then savedAnimateDisabled = an.Disabled end
+            an.Disabled = true
+        end
+        local animator = hum:FindFirstChildOfClass("Animator")
+        if not animator then animator = Instance.new("Animator"); animator.Parent = hum end
+        if idleTrack then return end
+        for _, tr in ipairs(animator:GetPlayingAnimationTracks()) do tr:Stop(0.05) end
+        local idleAnim = nil
+        if an then
+            local f = an:FindFirstChild("idle")
+            local a1 = f and f:FindFirstChild("Animation1")
+            if a1 and a1:IsA("Animation") then idleAnim = a1 end
+        end
+        if not idleAnim then
+            idleAnim = Instance.new("Animation")
+            idleAnim.AnimationId = (hum.RigType == Enum.HumanoidRigType.R15) and "rbxassetid://507766666" or "rbxassetid://180435571"
+        end
+        local okL, loaded = pcall(function() return animator:LoadAnimation(idleAnim) end)
+        if okL and loaded then loaded.Looped = true; loaded.Priority = Enum.AnimationPriority.Action4; loaded:Play(0.05, 1, 0); idleTrack = loaded end
+    end
+
+    local function applyNoclipStep(dt)
+        local char = lp.Character
+        if not char then return end
+        local root = char:FindFirstChild("HumanoidRootPart")
+        local hum = char:FindFirstChildOfClass("Humanoid")
+        if not root or not hum then return end
+        ensureJumpEnabled(hum)
+        for _, o in ipairs(char:GetDescendants()) do
+            if o:IsA("BasePart") then
+                if savedCollideMap[o] == nil then savedCollideMap[o] = o.CanCollide end
+                o.CanCollide = false
+            end
+        end
+        startIdlePose(char, hum)
+        setRootAnchored(root, true)
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+        local c = workspace.CurrentCamera
+        local moveDir = hum.MoveDirection
+        local vdir = 0
+        local ctrl = UIS:IsKeyDown(Enum.KeyCode.LeftControl)
+        if upHeld or UIS:IsKeyDown(Enum.KeyCode.Space) then vdir = vdir + 1 end
+        if downHeld or UIS:IsKeyDown(Enum.KeyCode.LeftShift) or (UIS:IsKeyDown(Enum.KeyCode.C) and not ctrl) then vdir = vdir - 1 end
+        local hOff = (moveDir.Magnitude > 0) and (moveDir.Unit * noclipSpeed * dt) or Vector3.zero
+        local target = root.Position + hOff + Vector3.new(0, vdir * verticalSpeed * dt, 0)
+        if c and c.CFrame.LookVector.Magnitude > 0.001 then
+            root.CFrame = CFrame.lookAt(target, target + c.CFrame.LookVector)
+        else
+            root.CFrame = CFrame.new(target)
+        end
+    end
+
+    local function stopNoclip()
+        NC.flying = false
+        upHeld, downHeld = false, false
+        pcall(function() RunService:UnbindFromRenderStep("PAT_FlyNoclip") end)
+        local char = lp.Character
+        if char then
+            local root = char:FindFirstChild("HumanoidRootPart")
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            stopIdlePose(char)
+            setRootAnchored(root, false)
+            if root then root.AssemblyLinearVelocity = Vector3.zero; root.AssemblyAngularVelocity = Vector3.zero end
+            ensureJumpEnabled(hum)
+            restorePartsCanCollide()
+        end
+        if refreshUi then refreshUi() end
+    end
+    local function startNoclip()
+        stopNoclip()
+        hideNative()
+        NC.flying = true
+        local char = lp.Character
+        local hum = char and char:FindFirstChildOfClass("Humanoid")
+        local root = char and char:FindFirstChild("HumanoidRootPart")
+        captureAndDisableCollide(char)
+        if char and hum then startIdlePose(char, hum) end
+        if root then
+            setRootAnchored(root, true)
+            root.AssemblyLinearVelocity = Vector3.zero; root.AssemblyAngularVelocity = Vector3.zero
+        end
+        RunService:BindToRenderStep("PAT_FlyNoclip", Enum.RenderPriority.Camera.Value - 1, function(dt)
+            if NC.flying then applyNoclipStep(dt) end
+        end)
+        if refreshUi then refreshUi() end
+    end
+    local function toggleNoclip() if NC.flying then stopNoclip() else startNoclip() end end
+
+    local function triggerDoubleJumpCheck()
+        if not NC.enabled or jumpCooldown then return end
+        local now = os.clock()
+        if (now - lastJumpTap) <= doubleTapWindow then
+            lastJumpTap = 0
+            jumpCooldown = true
+            toggleNoclip()
+            task.delay(0.18, function() jumpCooldown = false end)
+        else
+            lastJumpTap = now
+        end
+    end
+
+    track(UIS.InputBegan:Connect(function(input, processed)
+        if processed or not NC.enabled then return end
+        if input.KeyCode == Enum.KeyCode.Space or input.KeyCode == Enum.KeyCode.ButtonA then
+            triggerDoubleJumpCheck()
+        elseif input.KeyCode == Enum.KeyCode.V and not UIS:IsKeyDown(Enum.KeyCode.LeftControl) then
+            toggleNoclip()
+        end
+    end))
+    local function bindTouchJump(touchGui)
+        local frame = touchGui:WaitForChild("TouchControlFrame", 5)
+        local jb = frame and frame:WaitForChild("JumpButton", 5)
+        if jb and jb:IsA("GuiButton") then jb.Activated:Connect(triggerDoubleJumpCheck) end
+    end
+    task.spawn(function()
+        local existing = lp.PlayerGui:FindFirstChild("TouchGui")
+        if existing then bindTouchJump(existing) end
+    end)
+    track(lp.PlayerGui.ChildAdded:Connect(function(child)
+        if child.Name == "TouchGui" then task.spawn(bindTouchJump, child) end
+    end))
+
+    -- ===== panel (paleta del script) =====
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "PAT_NoclipUI"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true; gui.DisplayOrder = 11
+    gui.Parent = lp.PlayerGui
+    trackInst(gui)
+    local gscale = Instance.new("UIScale", gui)
+    gscale.Scale = IS_MOBILE and 0.9 or 1
+
+    local panel = Instance.new("Frame", gui)
+    panel.Name = "FlyPanel"; panel.Size = UDim2.fromOffset(240, 190); panel.BackgroundColor3 = toolColors.inner
+    panel.BorderSizePixel = 0; panel.Active = true; panel.Visible = false
+    Instance.new("UICorner", panel).CornerRadius = UDim.new(0, 14)
+    local pst = Instance.new("UIStroke", panel); pst.Color = colorBordeEspecial; pst.Thickness = 3; pst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+
+    local titleBar = Instance.new("Frame", panel)
+    titleBar.Size = UDim2.new(1, 0, 0, 34); titleBar.BackgroundTransparency = 1; titleBar.Active = true
+    local tl = Instance.new("TextLabel", titleBar)
+    tl.Size = UDim2.new(1, -50, 1, 0); tl.Position = UDim2.fromOffset(12, 0); tl.BackgroundTransparency = 1
+    tl.Text = "fly noclip"; tl.Font = Enum.Font.GothamBlack; tl.TextSize = 15; tl.TextColor3 = TEXT_COLOR; tl.TextXAlignment = Enum.TextXAlignment.Left
+    local minBtn = Instance.new("TextButton", titleBar)
+    minBtn.Size = UDim2.fromOffset(28, 26); minBtn.Position = UDim2.new(1, -36, 0, 4); minBtn.BackgroundColor3 = toolColors.cards
+    minBtn.Text = "–"; minBtn.Font = Enum.Font.GothamBlack; minBtn.TextSize = 16; minBtn.TextColor3 = TEXT_COLOR; minBtn.BorderSizePixel = 0
+    Instance.new("UICorner", minBtn).CornerRadius = UDim.new(0, 8)
+
+    local body = Instance.new("Frame", panel)
+    body.Size = UDim2.new(1, -16, 1, -42); body.Position = UDim2.fromOffset(8, 38); body.BackgroundTransparency = 1
+    local toggleBtn = Instance.new("TextButton", body)
+    toggleBtn.Size = UDim2.new(1, 0, 0, 38); toggleBtn.BorderSizePixel = 0; toggleBtn.Font = Enum.Font.GothamBlack
+    toggleBtn.TextSize = 15; toggleBtn.TextColor3 = TEXT_COLOR
+    Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 10)
+
+    local function numRow(y, title, get, set, key)
+        local r = Instance.new("Frame", body)
+        r.Size = UDim2.new(1, 0, 0, 32); r.Position = UDim2.fromOffset(0, y); r.BackgroundColor3 = toolColors.cards; r.BorderSizePixel = 0
+        Instance.new("UICorner", r).CornerRadius = UDim.new(0, 8)
+        local l = Instance.new("TextLabel", r)
+        l.Size = UDim2.new(0.55, -6, 1, 0); l.Position = UDim2.fromOffset(8, 0); l.BackgroundTransparency = 1; l.Text = title
+        l.Font = Enum.Font.GothamBold; l.TextSize = 11; l.TextColor3 = TEXT_COLOR; l.TextXAlignment = Enum.TextXAlignment.Left
+        local t = Instance.new("TextBox", r)
+        t.Size = UDim2.new(0.4, -4, 0, 22); t.Position = UDim2.new(0.58, 0, 0.5, -11); t.BackgroundColor3 = Color3.fromHex("E07273")
+        t.TextColor3 = TEXT_COLOR; t.Font = Enum.Font.GothamBold; t.TextSize = 12; t.ClearTextOnFocus = false; t.BorderSizePixel = 0
+        t.Text = tostring(get())
+        Instance.new("UICorner", t).CornerRadius = UDim.new(0, 6)
+        t.FocusLost:Connect(function()
+            local v = tonumber(t.Text)
+            if v and v > 0 and v <= 500 then set(v); PAT_Set.set(key, v) end
+            t.Text = tostring(get())
+        end)
+        return t
+    end
+    numRow(44, "move speed", function() return noclipSpeed end, function(v) noclipSpeed = v end, "ncSpeed")
+    numRow(80, "up / down speed", function() return verticalSpeed end, function(v) verticalSpeed = v end, "ncVSpeed")
+    local hint = Instance.new("TextLabel", body)
+    hint.Size = UDim2.new(1, 0, 0, 30); hint.Position = UDim2.fromOffset(0, 116); hint.BackgroundTransparency = 1
+    hint.Text = "double tap jump or V\nSpace up  ·  Shift / C down"; hint.Font = Enum.Font.Gotham; hint.TextSize = 11
+    hint.TextColor3 = TEXT_COLOR; hint.TextXAlignment = Enum.TextXAlignment.Left; hint.TextYAlignment = Enum.TextYAlignment.Top
+
+    -- botones arriba / abajo (se ven solo volando; arrastrables)
+    local pad = Instance.new("Frame", gui)
+    pad.Name = "VerticalPad"; pad.Size = UDim2.fromOffset(78, 160); pad.BackgroundColor3 = toolColors.inner
+    pad.BorderSizePixel = 0; pad.Visible = false; pad.Active = true
+    Instance.new("UICorner", pad).CornerRadius = UDim.new(0, 12)
+    local padst = Instance.new("UIStroke", pad); padst.Color = colorBordeEspecial; padst.Thickness = 3; padst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    local function padBtn(y, glyph, onDown)
+        local b = Instance.new("TextButton", pad)
+        b.Size = UDim2.new(1, -14, 0, 66); b.Position = UDim2.fromOffset(7, y); b.BackgroundColor3 = colorActivo
+        b.BorderSizePixel = 0; b.AutoButtonColor = false; b.Text = glyph; b.Font = Enum.Font.GothamBlack; b.TextSize = 34
+        b.TextColor3 = TEXT_COLOR
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+        b.InputBegan:Connect(function(input)
+            local t = input.UserInputType
+            if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+            onDown(true); b.BackgroundColor3 = colorInfo
+            local conn
+            conn = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                    onDown(false); b.BackgroundColor3 = colorActivo
+                    if conn then conn:Disconnect() end
+                end
+            end)
+        end)
+        return b
+    end
+    padBtn(7, "▲", function(v) upHeld = v end)
+    padBtn(87, "▼", function(v) downHeld = v end)
+
+    -- arrastre (mouse y tactil)
+    local function makeDraggable(frame, handle, key, defaultPos)
+        local saved = PAT_Set.data[key]
+        if type(saved) == "table" and tonumber(saved.x) and tonumber(saved.y) then
+            frame.Position = UDim2.fromOffset(tonumber(saved.x), tonumber(saved.y))
+        else
+            frame.Position = defaultPos
+        end
+        local dragging, dInput, dFrom, dOrig
+        handle.InputBegan:Connect(function(input)
+            local t = input.UserInputType
+            if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+            dragging = true; dInput = input; dFrom = input.Position; dOrig = frame.Position
+        end)
+        track(UIS.InputChanged:Connect(function(input)
+            if not dragging then return end
+            if input ~= dInput and input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+            local sc = gscale.Scale
+            local d = (input.Position - dFrom) / sc
+            local vps = cam.ViewportSize / sc
+            local nx = math.clamp(dOrig.X.Offset + d.X, 0, math.max(0, vps.X - frame.AbsoluteSize.X / sc))
+            local ny = math.clamp(dOrig.Y.Offset + d.Y, 0, math.max(0, vps.Y - 40))
+            frame.Position = UDim2.fromOffset(nx, ny)
+        end))
+        track(UIS.InputEnded:Connect(function(input)
+            if dragging and (input == dInput or input.UserInputType == Enum.UserInputType.MouseButton1) then
+                dragging = false
+                PAT_Set.set(key, { x = frame.Position.X.Offset, y = frame.Position.Y.Offset })
+            end
+        end))
+    end
+    makeDraggable(panel, titleBar, "ncPanelPos", UDim2.fromOffset(48, 84))
+    makeDraggable(pad, pad, "ncPadPos", UDim2.new(1, -110, 0.5, -80))
+
+    local minimized = false
+    minBtn.MouseButton1Click:Connect(function()
+        playUISound(); minimized = not minimized
+        body.Visible = not minimized
+        panel.Size = minimized and UDim2.fromOffset(240, 38) or UDim2.fromOffset(240, 190)
+        minBtn.Text = minimized and "+" or "–"
+    end)
+
+    refreshUi = function()
+        toggleBtn.Text = NC.flying and "NOCLIP: ON" or "NOCLIP: OFF"
+        toggleBtn.BackgroundColor3 = NC.flying and colorActivo or colorInactivo
+        panel.Visible = NC.enabled
+        pad.Visible = NC.enabled and NC.flying
+        if not pad.Visible then upHeld = false; downHeld = false end
+    end
+    toggleBtn.MouseButton1Click:Connect(function() playUISound(); if NC.enabled then toggleNoclip() end end)
+
+    lp.CharacterAdded:Connect(function(char)
+        savedCollideMap = {}
+        local hum = char:WaitForChild("Humanoid", 5)
+        ensureJumpEnabled(hum)
+        if NC.flying and NC.enabled then task.wait(0.2); startNoclip() end
+        refreshUi()
+    end)
+
+    -- mantiene escondido el noclip del juego mientras el panel esta activo (cada 0.5 s, no cada frame)
+    task.spawn(function()
+        while gui:IsDescendantOf(game) do
+            task.wait(0.5)
+            if NC.enabled then hideNative() end
+        end
+    end)
+
+    function NC.setEnabled(v)
+        NC.enabled = (v == true)
+        if NC.enabled then
+            hideNative()
+        else
+            stopNoclip()
+            restoreNative()
+        end
+        refreshUi()
+    end
+    function NC.shutdown()
+        NC.enabled = false
+        pcall(stopNoclip)
+        pcall(restoreNative)
+    end
+    refreshUi()
+end)
+if not ok then warn("[PAT Noclip] " .. tostring(err)) end
+end
+
+
+-- =====================================================================
+-- REMOTE CONTROL (rediseñado)  -- NOTA (MODIFICADO)
+-- * Logica original del remoto (burst + forceUpdate + hold-repeat) intacta; solo cambia el diseno.
+-- * Dos disposiciones segun el modo (como las imagenes de referencia):
+--     MOVE  : arriba/abajo = Y (verde) | izq/der = X (rojo) | pad derecho izq/der = Z (azul)
+--     ROTATE: arriba/abajo = X (rojo)  | izq/der = Y (verde)| pad derecho arriba/abajo = Z (azul)
+-- * Los sectores circulares se dibujan con rebanadas rotadas (Roblox no tiene arcos).
+-- * "Auto place": ON = envia el cambio al servidor tras 0.5 s sin tocar; OFF = se queda local
+--   hasta pulsar "PLACE" (interpretacion mia de "Auto place block part?").
+-- * Boton de la barra superior (icono 72568322933920) junto al de Player List.
+-- =====================================================================
+PAT_Remote = { mode = "move", enabled = false, auto = true }
+do
+local R = PAT_Remote
+local ok, err = pcall(function()
+    local TWN = Services.Tweens
+    local UIS = Services.UserInput
+
+    for _, g in ipairs(lp.PlayerGui:GetChildren()) do
+        if g.Name == "PAT_RemoteUI" then g:Destroy() end
+    end
+
+    local savedOn = PAT_Set.data["t:remote control"]
+    if savedOn ~= nil then R.enabled = (savedOn == true) end
+    if PAT_Set.data.remoteAuto ~= nil then R.auto = (PAT_Set.data.remoteAuto == true) end
+    R.mode = (currentMode == "rotate") and "rotate" or "move"
+
+    -- coordenadas de diseno = pixeles de la imagen de referencia (1280x1280)
+    local K, OX, OY = 0.30, 90, 30
+    local W, H = math.floor(1100 * K), math.floor(1235 * K)
+    local function P(x, y) return Vector2.new((x - OX) * K, (y - OY) * K) end
+
+    local C_BLACK = Color3.fromRGB(8, 8, 8)
+    local C_BODY  = Color3.fromRGB(51, 51, 51)
+    local C_RED   = Color3.fromRGB(255, 75, 85)
+    local C_GREEN = Color3.fromRGB(190, 255, 130)
+    local C_BLUE  = Color3.fromRGB(0, 160, 255)
+    local C_GRAY  = Color3.fromRGB(112, 112, 112)
+    local C_INK   = Color3.fromRGB(30, 30, 30)
+    local AXV = { X = Vector3.new(1, 0, 0), Y = Vector3.new(0, 1, 0), Z = Vector3.new(0, 0, 1) }
+
+    local gui = Instance.new("ScreenGui")
+    gui.Name = "PAT_RemoteUI"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true; gui.DisplayOrder = 12
+    gui.Parent = lp:WaitForChild("PlayerGui")
+    trackInst(gui)
+
+    local root = Instance.new("Frame", gui)
+    root.Name = "Remote"; root.BackgroundTransparency = 1; root.BorderSizePixel = 0
+    root.Size = UDim2.fromOffset(W, H); root.Position = UDim2.fromOffset(12, 12)
+    local scaleObj = Instance.new("UIScale", root)
+
+    local drag = Instance.new("TextButton", root)
+    drag.Name = "DragSurface"; drag.Size = UDim2.fromScale(1, 1); drag.BackgroundTransparency = 1
+    drag.Text = ""; drag.AutoButtonColor = false; drag.ZIndex = 1
+
+    -- ===== cuerpo hexagonal (poligono por tiras horizontales) =====
+    local bodyF = Instance.new("Frame", root)
+    bodyF.Name = "Body"; bodyF.BackgroundTransparency = 1; bodyF.Size = UDim2.fromScale(1, 1); bodyF.ZIndex = 2
+    bodyF.Active = false
+    local function lerpY(a, b, y) return a.X + (b.X - a.X) * ((y - a.Y) / (b.Y - a.Y)) end
+    local function edgeX(chain, y)
+        for i = 1, #chain - 1 do
+            local a, b = chain[i], chain[i + 1]
+            if y >= a.Y and y <= b.Y then return lerpY(a, b, y) end
+        end
+        return chain[#chain].X
+    end
+    local function V(x, y) return Vector2.new(x, y) end
+    local outL = { V(305, 38), V(90, 455), V(375, 1262) }
+    local outR = { V(975, 38), V(1190, 455), V(900, 1262) }
+    local inL  = { V(318, 56), V(106, 455), V(392, 1246) }
+    local inR  = { V(965, 56), V(1174, 455), V(888, 1246) }
+    local function fillPoly(L, Rr, color, z, y0, y1)
+        local step = 9
+        for y = y0, y1, step do
+            local ym = math.min(y + step / 2, y1)
+            local xl, xr = edgeX(L, ym), edgeX(Rr, ym)
+            local f = Instance.new("Frame", bodyF)
+            f.BorderSizePixel = 0; f.BackgroundColor3 = color; f.ZIndex = z; f.Active = false
+            local p = P(xl, y)
+            f.Position = UDim2.fromOffset(p.X, p.Y)
+            f.Size = UDim2.fromOffset((xr - xl) * K, step * K + 1)
+        end
+    end
+    fillPoly(outL, outR, C_BLACK, 2, 38, 1262)
+    fillPoly(inL, inR, C_BODY, 3, 56, 1246)
+
+    local function mkText(parent, txt, size, color, z, font)
+        local l = Instance.new("TextLabel", parent)
+        l.BackgroundTransparency = 1; l.Text = txt; l.TextSize = size; l.TextColor3 = color
+        l.Font = font or Enum.Font.PatrickHand; l.ZIndex = z or 7; l.Size = UDim2.fromScale(1, 1)
+        l.Active = false
+        return l
+    end
+    local function rect(x0, y0, x1, y1)
+        local a = P(x0, y0)
+        return UDim2.fromOffset(a.X, a.Y), UDim2.fromOffset((x1 - x0) * K, (y1 - y0) * K)
+    end
+    local function mkBtn(x0, y0, x1, y1, txt, color, size, z, font)
+        local b = Instance.new("TextButton", root)
+        b.Position, b.Size = rect(x0, y0, x1, y1)
+        b.BackgroundColor3 = color; b.BorderSizePixel = 0; b.AutoButtonColor = false
+        b.Text = txt; b.TextSize = size; b.TextColor3 = Color3.new(1, 1, 1)
+        b.Font = font or Enum.Font.PatrickHand; b.ZIndex = z or 6
+        return b
+    end
+
+    -- ===== sectores circulares =====
+    local pads = {}      -- id -> { slices, glyphs, color, def }
+    local function sector(id, cx, cy, rIn, rOut, a0, a1, glyph)
+        local c = P(cx, cy)
+        local rin, rout = rIn * K, rOut * K
+        local n = math.max(4, math.ceil((a1 - a0) / 3.5))
+        local da = (a1 - a0) / n
+        local rm = (rin + rout) / 2
+        local arcLen = 2 * rout * math.sin(math.rad(da) / 2) + 1.5
+        local grp = { slices = {}, color = C_GRAY }
+        local holder = Instance.new("Frame", root)
+        holder.Name = id; holder.BackgroundTransparency = 1; holder.Size = UDim2.fromScale(1, 1); holder.ZIndex = 5
+        holder.Active = false
+        grp.holder = holder
+        for i = 1, n do
+            local a = math.rad(a0 + (i - 0.5) * da)
+            local s = Instance.new("TextButton", holder)
+            s.AnchorPoint = Vector2.new(0.5, 0.5)
+            s.Position = UDim2.fromOffset(c.X + rm * math.cos(a), c.Y + rm * math.sin(a))
+            s.Size = UDim2.fromOffset(rout - rin, arcLen)
+            s.Rotation = math.deg(a)
+            s.BackgroundColor3 = C_GRAY; s.BorderSizePixel = 0; s.AutoButtonColor = false
+            s.Text = ""; s.ZIndex = 5
+            grp.slices[#grp.slices + 1] = s
+        end
+        local am = math.rad((a0 + a1) / 2)
+        local g = Instance.new("TextLabel", holder)
+        g.AnchorPoint = Vector2.new(0.5, 0.5); g.Size = UDim2.fromOffset(26, 26)
+        g.Position = UDim2.fromOffset(c.X + rm * math.cos(am), c.Y + rm * math.sin(am))
+        g.BackgroundTransparency = 1; g.Text = glyph; g.TextSize = 22; g.Font = Enum.Font.GothamBlack
+        g.TextColor3 = C_INK; g.TextTransparency = 0.45; g.ZIndex = 7; g.Active = false
+        grp.glyph = g
+        pads[id] = grp
+        return grp
+    end
+    -- pad izquierdo (centro 422,475)
+    sector("T",  422, 475, 98, 240, -133, -47, "▲")
+    sector("B",  422, 475, 98, 240,   47, 133, "▼")
+    sector("Lf", 422, 475, 98, 262,  147, 213, "◄")
+    sector("Rt", 422, 475, 98, 262, -33,   33, "►")
+    -- pad derecho (centro 903,468)
+    sector("Zl", 903, 468, 66, 168, 140, 220, "◄")   -- modo move
+    sector("Zr", 903, 468, 66, 168, -40,  40, "►")
+    sector("Zt", 903, 468, 66, 168, -130, -50, "▲") -- modo rotate
+    sector("Zb", 903, 468, 66, 168,  50, 130, "▼")
+
+    local LAYOUT = {
+        move = {
+            T  = { axis = "Y", sign =  1, col = C_GREEN }, B  = { axis = "Y", sign = -1, col = C_GREEN },
+            Lf = { axis = "X", sign = -1, col = C_RED },   Rt = { axis = "X", sign =  1, col = C_RED },
+            Zl = { axis = "Z", sign = -1, col = C_BLUE },  Zr = { axis = "Z", sign =  1, col = C_BLUE },
+        },
+        rotate = {
+            T  = { axis = "X", sign =  1, col = C_RED },   B  = { axis = "X", sign = -1, col = C_RED },
+            Lf = { axis = "Y", sign = -1, col = C_GREEN }, Rt = { axis = "Y", sign =  1, col = C_GREEN },
+            Zt = { axis = "Z", sign =  1, col = C_BLUE },  Zb = { axis = "Z", sign = -1, col = C_BLUE },
+        },
+    }
+
+    -- boton SWITCH (elipse gris al centro del pad)
+    local swc = P(422, 475)
+    local sw = Instance.new("TextButton", root)
+    sw.Name = "Switch"; sw.AnchorPoint = Vector2.new(0.5, 0.5)
+    sw.Position = UDim2.fromOffset(swc.X, swc.Y); sw.Size = UDim2.fromOffset(165 * K, 120 * K)
+    sw.BackgroundColor3 = Color3.fromRGB(215, 215, 215); sw.AutoButtonColor = false; sw.ZIndex = 8
+    sw.Text = "SWITCH?"; sw.Font = Enum.Font.PatrickHand; sw.TextSize = 17; sw.TextColor3 = C_INK
+    Instance.new("UICorner", sw).CornerRadius = UDim.new(0.5, 0)
+    local swScale = Instance.new("UIScale", sw)
+
+    -- TUTORIAL? y [X]
+    local tutBtn = mkBtn(303, 120, 545, 200, "TUTORIAL?", C_GRAY, 20)
+    local xBtn   = mkBtn(737, 120, 980, 200, "[X]", Color3.fromRGB(140, 48, 70), 26)
+    local tutTip = Instance.new("TextLabel", root)
+    tutTip.Visible = false; tutTip.ZIndex = 20; tutTip.BackgroundColor3 = Color3.fromRGB(12, 12, 14)
+    tutTip.BorderSizePixel = 0; tutTip.TextColor3 = Color3.new(1, 1, 1); tutTip.Font = Enum.Font.GothamMedium
+    tutTip.TextSize = 11; tutTip.TextWrapped = true; tutTip.TextXAlignment = Enum.TextXAlignment.Left
+    tutTip.TextYAlignment = Enum.TextYAlignment.Top
+    tutTip.Position, tutTip.Size = rect(130, 240, 1050, 780)
+    Instance.new("UICorner", tutTip).CornerRadius = UDim.new(0, 8)
+    Instance.new("UIPadding", tutTip).PaddingLeft = UDim.new(0, 8)
+    tutTip.Text = "Hold a pad to repeat.\nMOVE: top/bottom = Y, left/right = X, right pad = Z.\nROTATE: top/bottom = X, left/right = Y, right pad = Z.\nSWITCH changes move / rotate.\nGrid = step size.\nAuto place OFF: changes stay local until PLACE."
+
+    -- campos inferiores
+    local function lbl(txt, x0, y0, x1, y1)
+        local l = Instance.new("TextLabel", root)
+        l.Position, l.Size = rect(x0, y0, x1, y1)
+        l.BackgroundTransparency = 1; l.Text = txt; l.TextSize = 12; l.TextColor3 = Color3.new(1, 1, 1)
+        l.Font = Enum.Font.GothamBold; l.TextXAlignment = Enum.TextXAlignment.Right; l.ZIndex = 6
+        l.TextScaled = false
+        return l
+    end
+    local function box(x0, y0, x1, y1)
+        local t = Instance.new("TextBox", root)
+        t.Position, t.Size = rect(x0, y0, x1, y1)
+        t.BackgroundColor3 = C_GRAY; t.BorderSizePixel = 0; t.TextColor3 = Color3.new(1, 1, 1)
+        t.Font = Enum.Font.PatrickHand; t.TextSize = 20; t.ClearTextOnFocus = false; t.ZIndex = 6
+        return t
+    end
+    lbl("Move grid", 440, 805, 775, 865)
+    local moveBox = box(790, 805, 932, 865)
+    lbl("Rotate grid", 440, 892, 775, 952)
+    local rotBox = box(790, 892, 932, 952)
+    lbl("Auto place block part?", 330, 980, 778, 1040)
+    local autoBtn = mkBtn(790, 980, 932, 1040, "ON", C_GRAY, 20)
+    local spaceBtn = mkBtn(130, 805, 335, 865, "global", C_GRAY, 16)
+    local placeBtn = mkBtn(130, 892, 335, 952, "PLACE", C_GRAY, 18)
+
+    -- display OPTION (negro)
+    local disp = Instance.new("Frame", root)
+    disp.Name = "Display"; disp.Position, disp.Size = rect(495, 1095, 790, 1225)
+    disp.BackgroundColor3 = Color3.fromRGB(0, 0, 0); disp.BorderSizePixel = 0; disp.ZIndex = 6
+    local dst = Instance.new("UIStroke", disp); dst.Color = Color3.fromRGB(70, 70, 70); dst.Thickness = 2
+    dst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    local optLbl = mkText(disp, "OPTION", 9, Color3.new(1, 1, 1), 7)
+    optLbl.Size = UDim2.fromOffset(60, 11); optLbl.Position = UDim2.fromOffset(4, 1); optLbl.TextXAlignment = Enum.TextXAlignment.Left
+    local titleLbl = mkText(disp, "MOVE TOOL\nCONTROL", 17, Color3.new(1, 1, 1), 7)
+    titleLbl.Size = UDim2.new(0.62, 0, 1, -12); titleLbl.Position = UDim2.new(0.38, 0, 0, 12)
+    titleLbl.TextXAlignment = Enum.TextXAlignment.Left
+    local iconHolder = Instance.new("Frame", disp)
+    iconHolder.BackgroundTransparency = 1; iconHolder.Size = UDim2.fromOffset(32, 32)
+    iconHolder.Position = UDim2.new(0, 6, 1, -36); iconHolder.ZIndex = 7
+    local function seg(parent, a, b, th, color)
+        local d = b - a
+        local f = Instance.new("Frame", parent)
+        f.BorderSizePixel = 0; f.BackgroundColor3 = color; f.ZIndex = 8; f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.Size = UDim2.fromOffset(d.Magnitude, th); f.Position = UDim2.fromOffset((a.X + b.X) / 2, (a.Y + b.Y) / 2)
+        f.Rotation = math.deg(math.atan2(d.Y, d.X))
+    end
+    local moveIcon = Instance.new("Frame", iconHolder)
+    moveIcon.Size = UDim2.fromScale(1, 1); moveIcon.BackgroundTransparency = 1
+    local rotIcon = Instance.new("Frame", iconHolder)
+    rotIcon.Size = UDim2.fromScale(1, 1); rotIcon.BackgroundTransparency = 1
+    do
+        local cb = Instance.new("Frame", moveIcon)
+        cb.AnchorPoint = Vector2.new(0.5, 0.5); cb.Position = UDim2.fromOffset(16, 18); cb.Size = UDim2.fromOffset(12, 12)
+        cb.BackgroundColor3 = Color3.new(1, 1, 1); cb.BorderSizePixel = 0; cb.ZIndex = 8
+        seg(moveIcon, Vector2.new(16, 12), Vector2.new(16, 2), 2, toolColors.Y)
+        seg(moveIcon, Vector2.new(22, 18), Vector2.new(31, 18), 2, toolColors.X)
+        seg(moveIcon, Vector2.new(10, 18), Vector2.new(1, 18), 2, toolColors.Z)
+        local function ring(w, h, rot, col)
+            local f = Instance.new("Frame", rotIcon)
+            f.AnchorPoint = Vector2.new(0.5, 0.5); f.Position = UDim2.fromScale(0.5, 0.5)
+            f.Size = UDim2.fromOffset(w, h); f.Rotation = rot; f.BackgroundTransparency = 1; f.ZIndex = 8
+            Instance.new("UICorner", f).CornerRadius = UDim.new(0.5, 0)
+            local st = Instance.new("UIStroke", f); st.Color = col; st.Thickness = 2
+        end
+        ring(26, 30, 0, toolColors.Y); ring(32, 14, 0, toolColors.X); ring(16, 30, 30, toolColors.Z)
+    end
+
+    -- ===== logica (del remoto original) =====
+    local burst = nil
+    local lastWarn = 0
+    local lastSeen = currentMode
+    local refreshInfo, pulse
+
+    local function stepValue()
+        local txt = (currentMode == R.mode) and snapInput.Text or snapMemory[R.mode]
+        local v = tonumber(txt)
+        if not v or v <= 0 then v = (R.mode == "rotate") and 15 or 0.5 end
+        return v
+    end
+
+    local function commitBurst()
+        local b = burst
+        burst = nil
+        if not b then return end
+        for _, o in ipairs(b.objs) do
+            if o and o.Parent then pcall(forceUpdate, o, b.mode) end
+        end
+        originalCFrames = {}
+        proxyDirty = true
+        pcall(updateProxy)
+        pcall(updatePanel)
+        placeBtn.BackgroundColor3 = C_GRAY
+    end
+
+    local function ensureTool()
+        pruneSelection()
+        if not targetPart or #selectedObjects == 0 then return false end
+        if currentMode ~= R.mode then
+            if R.mode == "rotate" then activateRotate() else activateMove() end
+        end
+        return true
+    end
+
+    local function applyStep(def)
+        if isDragging then return end
+        if not ensureTool() then
+            if tick() - lastWarn > 1.5 then
+                lastWarn = tick()
+                showToast("Select a block first", colorInactivo)
+            end
+            return
+        end
+        if burst and burst.mode ~= R.mode then commitBurst() end
+        if not burst then
+            saveState()
+            updateProxy()
+            local objs = {}
+            for _, o in ipairs(selectedObjects) do objs[#objs + 1] = o end
+            burst = { objs = objs, mode = R.mode, center = proxyPart.CFrame, single = (#objs == 1), token = 0 }
+        end
+        local b = burst
+        local step = stepValue()
+        local ax = AXV[def.axis] * def.sign
+        if b.mode == "move" then
+            local dir = ax
+            if (not useGlobalSpace) and b.single then
+                updateProxy()
+                dir = proxyPart.CFrame:VectorToWorldSpace(ax)
+            end
+            for _, o in ipairs(b.objs) do
+                if o and o.Parent then
+                    o:PivotTo(o:GetPivot() + dir * step)
+                    syncFilter(o)
+                end
+            end
+        else
+            local rot = CFrame.fromAxisAngle(ax, math.rad(step))
+            local pv = b.center
+            if b.single then updateProxy(); pv = proxyPart.CFrame end
+            local inv = pv:Inverse()
+            for _, o in ipairs(b.objs) do
+                if o and o.Parent then
+                    o:PivotTo(pv * rot * inv * o:GetPivot())
+                    syncFilter(o)
+                end
+            end
+        end
+        proxyDirty = true
+        pcall(updateProxy)
+        pcall(updatePanel)
+        b.token = b.token + 1
+        if R.auto then
+            local tk = b.token
+            task.delay(0.5, function()
+                if burst == b and b.token == tk then commitBurst() end
+            end)
+        else
+            placeBtn.BackgroundColor3 = colorActivo
+        end
+    end
+
+    refreshInfo = function()
+        local mtxt = (currentMode == "move") and snapInput.Text or snapMemory.move
+        local rtxt = (currentMode == "rotate") and snapInput.Text or snapMemory.rotate
+        if not moveBox:IsFocused() then moveBox.Text = tostring(mtxt or "0.5") end
+        if not rotBox:IsFocused() then rotBox.Text = tostring(rtxt or "15") end
+        spaceBtn.Text = useGlobalSpace and "global" or "local"
+        autoBtn.Text = R.auto and "ON" or "OFF"
+        autoBtn.BackgroundColor3 = R.auto and Color3.fromRGB(70, 150, 90) or C_GRAY
+        spaceBtn.Visible = (R.mode == "move")
+    end
+
+    local bulbs = {}
+    pulse = function() end
+
+    local function setMode(m)
+        if burst and burst.mode ~= m then commitBurst() end
+        R.mode = m
+        titleLbl.Text = (m == "move") and "MOVE TOOL\nCONTROL" or "ROTATE TOOL\nCONTROL"
+        moveIcon.Visible = (m == "move")
+        rotIcon.Visible = (m == "rotate")
+        local lay = LAYOUT[m]
+        for id, grp in pairs(pads) do
+            local d = lay[id]
+            grp.holder.Visible = d ~= nil
+            grp.def = d
+            if d then
+                grp.color = d.col
+                for _, s in ipairs(grp.slices) do s.BackgroundColor3 = d.col end
+            end
+        end
+        if targetPart and currentMode ~= m and not isDragging then
+            pcall(function() if m == "rotate" then activateRotate() else activateMove() end end)
+        end
+        lastSeen = currentMode
+        refreshInfo()
+    end
+
+    local function bindHold(grp)
+        local hold = 0
+        for _, s in ipairs(grp.slices) do
+            s.InputBegan:Connect(function(input)
+                local t = input.UserInputType
+                if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+                local def = grp.def
+                if not def then return end
+                hold = hold + 1
+                local my = hold
+                playUISound()
+                local lit = grp.color:Lerp(Color3.new(1, 1, 1), 0.4)
+                for _, x in ipairs(grp.slices) do x.BackgroundColor3 = lit end
+                pcall(applyStep, def)
+                task.spawn(function()
+                    task.wait(0.4)
+                    while hold == my and s.Parent do
+                        pcall(applyStep, def)
+                        task.wait(0.1)
+                    end
+                end)
+                local conn
+                conn = input.Changed:Connect(function()
+                    local st = input.UserInputState
+                    if st == Enum.UserInputState.End or st == Enum.UserInputState.Cancel then
+                        hold = hold + 1
+                        for _, x in ipairs(grp.slices) do x.BackgroundColor3 = grp.color end
+                        if conn then conn:Disconnect() end
+                    end
+                end)
+            end)
+        end
+    end
+    for _, grp in pairs(pads) do bindHold(grp) end
+    setMode(R.mode)
+
+    sw.MouseButton1Click:Connect(function()
+        playUISound()
+        swScale.Scale = 0.85
+        TWN:Create(swScale, TweenInfo.new(0.2, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Scale = 1 }):Play()
+        setMode(R.mode == "move" and "rotate" or "move")
+    end)
+    tutBtn.MouseButton1Click:Connect(function() playUISound(); tutTip.Visible = not tutTip.Visible end)
+    spaceBtn.MouseButton1Click:Connect(function()
+        useGlobalSpace = not useGlobalSpace
+        pcall(function()
+            if utilityBtn and currentMode == "move" then utilityBtn.Text = useGlobalSpace and "mode: global" or "mode: local" end
+        end)
+        playUISound(); refreshInfo()
+    end)
+    autoBtn.MouseButton1Click:Connect(function()
+        playUISound()
+        R.auto = not R.auto
+        PAT_Set.set("remoteAuto", R.auto)
+        if R.auto then commitBurst() end
+        refreshInfo()
+    end)
+    placeBtn.MouseButton1Click:Connect(function() playUISound(); commitBurst() end)
+    local function bindGrid(boxObj, mode)
+        boxObj.FocusLost:Connect(function()
+            local v = tonumber(boxObj.Text)
+            if v and v > 0 then
+                if currentMode == mode then snapInput.Text = tostring(v) else snapMemory[mode] = tostring(v) end
+            end
+            refreshInfo()
+        end)
+    end
+    bindGrid(moveBox, "move"); bindGrid(rotBox, "rotate")
+
+    -- arrastre por el cuerpo
+    local dragging, dragStart, startPos = false, nil, nil
+    drag.InputBegan:Connect(function(input)
+        local t = input.UserInputType
+        if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+        dragging = true; dragStart = input.Position; startPos = root.Position
+        local conn
+        conn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
+                dragging = false
+                if conn then conn:Disconnect() end
+                PAT_Set.set("remotePos", { x = root.Position.X.Offset, y = root.Position.Y.Offset })
+            end
+        end)
+    end)
+    track(UIS.InputChanged:Connect(function(input)
+        if not dragging then return end
+        local t = input.UserInputType
+        if t ~= Enum.UserInputType.MouseMovement and t ~= Enum.UserInputType.Touch then return end
+        local d = input.Position - dragStart
+        local vps = cam.ViewportSize
+        local s = scaleObj.Scale
+        root.Position = UDim2.fromOffset(
+            math.clamp(startPos.X.Offset + d.X, 0, math.max(0, vps.X - W * s)),
+            math.clamp(startPos.Y.Offset + d.Y, 0, math.max(0, vps.Y - H * s)))
+    end))
+
+    local function applyScale()
+        local vps = cam.ViewportSize
+        local s
+        if IS_MOBILE then s = math.clamp((vps.Y * 0.8) / H, 0.5, 1.1)
+        else s = math.clamp(vps.Y / 800, 0.8, 1.2) end
+        scaleObj.Scale = s
+        local p = root.Position
+        root.Position = UDim2.fromOffset(
+            math.clamp(p.X.Offset, 0, math.max(0, vps.X - W * s)),
+            math.clamp(p.Y.Offset, 0, math.max(0, vps.Y - H * s)))
+    end
+    applyScale()
+    do
+        local rp = PAT_Set.data.remotePos
+        if type(rp) == "table" and tonumber(rp.x) and tonumber(rp.y) then
+            root.Position = UDim2.fromOffset(tonumber(rp.x), tonumber(rp.y))
+        else
+            root.Position = UDim2.fromOffset(12, math.max(8, (cam.ViewportSize.Y - H * scaleObj.Scale) / 2))
+        end
+        applyScale()
+    end
+    track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(applyScale))
+
+    local acc = 0
+    track(Services.Run.Heartbeat:Connect(function(dt)
+        root.Visible = R.enabled and not isBarHidden
+        acc = acc + dt
+        if acc < 0.2 then return end
+        acc = 0
+        if currentMode ~= lastSeen then
+            lastSeen = currentMode
+            if (currentMode == "move" or currentMode == "rotate") and currentMode ~= R.mode then setMode(currentMode) end
+        end
+        refreshInfo()
+    end))
+
+    function R.setEnabled(v)
+        R.enabled = (v == true)
+        root.Visible = R.enabled and not isBarHidden
+        if not R.enabled then commitBurst() end
+        pcall(function() PAT_Set.set("t:remote control", R.enabled) end)
+        if R.onChanged then pcall(R.onChanged, R.enabled) end
+    end
+    xBtn.MouseButton1Click:Connect(function() playUISound(); R.setEnabled(false) end)
+    root.Visible = R.enabled and not isBarHidden
+end)
+if not ok then warn("[PAT Remote] " .. tostring(err)) end
+end
+
+
+-- NOTA (MODIFICADO): ajustes nuevos -> fly noclip (oculta, no borra, el noclip del juego) y remote control.
+createToggle("place without preview",false,function(v) end) -- NOTA: OFF = preview fantasma como antes (por defecto); ON = crear directo y editar despues
+createToggle("fly noclip panel",false,function(v) if PAT_NC and PAT_NC.setEnabled then PAT_NC.setEnabled(v) end end)
+createToggle("remote control",PAT_Remote.enabled,function(v) if PAT_Remote and PAT_Remote.setEnabled then PAT_Remote.setEnabled(v) end end)
 createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)
 createToggle("hide handles on close",hideHandlesOnClose,function(v) hideHandlesOnClose=v end)
 createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
@@ -7801,17 +8934,6 @@ function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
     end
     if spec.useBounds then invokeResizeVerified(inst, spawnCF, spec.size) end
 
-    local function atTarget()
-        local pv = PAT_Clone.refCF(inst, spec.name)
-        return (pv.Position - targetCF.Position).Magnitude <= 0.2 and pv.LookVector:Dot(targetCF.LookVector) > 0.999 and pv.UpVector:Dot(targetCF.UpVector) > 0.999
-    end
-    for _ = 1, 2 do
-        if atTarget() then break end
-        pcall(function() ctx.move:InvokeServer(inst, targetCF) end)
-        local t0 = tick()
-        while not atTarget() and tick() - t0 < 0.8 do task.wait(0.03) end
-    end
-
     if spec.parts and ctx.cr then
         local function sizesOk()
             local list = PAT_Clone.basePartList(inst)
@@ -7827,7 +8949,7 @@ function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
                 local obj = list[p.i]
                 if obj and obj.Name == p.n then
                     args[#args + 1] = obj
-                    args[#args + 1] = targetCF * CFrame.new(unpack(p.rel))
+                    args[#args + 1] = spawnCF * CFrame.new(unpack(p.rel)) -- NOTA: el bloque aun esta en spawnCF (se mueve al final)
                     args[#args + 1] = Vector3.new(p.s[1], p.s[2], p.s[3])
                 end
             end
@@ -7842,7 +8964,20 @@ function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
         end
     end
 
+    -- NOTA (MODIFICADO): orden pedido con los remotes: 1) crear (PlaceBlock) 2) tamano (CommitResize)
+    -- 3) ajustes (UpdateBlockSettings) 4) mover a su sitio (CommitMove). Antes el movimiento iba antes de los ajustes.
     if spec.cfg and next(spec.cfg) and ctx.ubs then PAT_Clone.applyCfg(ctx.ubs, inst, spec.cfg) end
+    local function atTarget()
+        local pv = PAT_Clone.refCF(inst, spec.name)
+        return (pv.Position - targetCF.Position).Magnitude <= 0.2 and pv.LookVector:Dot(targetCF.LookVector) > 0.999 and pv.UpVector:Dot(targetCF.UpVector) > 0.999
+    end
+    for _ = 1, 2 do
+        if atTarget() then break end
+        pcall(function() ctx.move:InvokeServer(inst, targetCF) end)
+        local t0 = tick()
+        while not atTarget() and tick() - t0 < 0.8 do task.wait(0.03) end
+    end
+
     return atTarget()
 end
 
