@@ -3126,7 +3126,7 @@ do
                 if string.lower(fileName) ~= "pat_prefabs.json" then
                     local alreadyLoaded = false
                     for _, existing in ipairs(PF.list) do
-                        if existing.id == "external:" .. fileName then
+                        if existing.id == "external:" .. fileName or (existing.fileName and string.lower(existing.fileName) == string.lower(fileName)) then
                             alreadyLoaded = true
                             break
                         end
@@ -3135,7 +3135,24 @@ do
                         local okRead, contents = pcall(readfile, filePath)
                         if okRead and type(contents) == "string" then
                             local okDecode, decoded = pcall(function() return HttpS:JSONDecode(contents) end)
-                            if okDecode then
+                            if okDecode and type(decoded) == "table" and (type(decoded.prefab) == "table" or type(decoded.prefabs) == "table") then
+                                -- NOTA (MODIFICADO): archivo en formato nativo (enviado por otro jugador)
+                                local srcList = decoded.prefabs or { decoded.prefab }
+                                for k, pf in ipairs(srcList) do
+                                    if type(pf) == "table" and type(pf.blocks) == "table" and #pf.blocks > 0 then
+                                        local dn = fileName:gsub("%.[Jj][Ss][Oo][Nn]$", "")
+                                        PF.list[#PF.list + 1] = {
+                                            id = "external:" .. fileName .. (k > 1 and ("#" .. k) or ""),
+                                            name = string.upper(tostring(pf.name or dn)),
+                                            cat = type(pf.cat) == "string" and pf.cat or "Other",
+                                            blocks = pf.blocks, bottom = tonumber(pf.bottom) or 0,
+                                            count = tonumber(pf.count) or #pf.blocks,
+                                            fileName = fileName, imported = true
+                                        }
+                                        imported = imported + 1
+                                    end
+                                end
+                            elseif okDecode then
                                 local converted = convertExternalBlocks(decoded)
                                 if converted then
                                     local displayName = fileName:gsub("%.[Jj][Ss][Oo][Nn]$", "")
@@ -3158,13 +3175,75 @@ do
         end
         return imported
     end
+    -- NOTA (MODIFICADO): ahora CADA prefab se guarda tambien como su propio archivo <NOMBRE>.json dentro de
+    -- "Prefabs JSON" (antes solo existia PAT_Prefabs.json y la carpeta parecia vacia). Ese archivo se puede enviar a
+    -- otra persona: al ponerlo en su carpeta "Prefabs JSON" se importa solo (al unirse o al abrir el panel de prefabs).
+    -- Se verifica cada escritura (isfile); si la subcarpeta falla se prueba la carpeta base y luego la raiz.
+    local function safeName(n)
+        n = tostring(n or "prefab")
+        n = n:gsub('[\\/:*?"<>|%c]', "_"):gsub("%s+", "_"):gsub("^_+", ""):gsub("_+$", "")
+        if n == "" then n = "prefab" end
+        return string.sub(n, 1, 40)
+    end
+    local written = {}
+    local function fileOk(path)
+        if not isfile then return true end
+        local okF, ex = pcall(isfile, path)
+        return okF and ex == true
+    end
+    local function removeFile(p)
+        if not p or not p.fileName then return end
+        for _, dir in ipairs({ prefabsFolder, folderName, "" }) do
+            local path = (dir ~= "" and (dir .. "/") or "") .. p.fileName
+            if delfile and fileOk(path) then pcall(delfile, path) end
+        end
+        written[p.id] = nil
+    end
+    local function exportOne(p)
+        if not writefile or p.imported then return true end
+        local base = safeName(p.name)
+        if p.fileBase and p.fileBase ~= base then removeFile(p); p.fileName = nil end
+        if not p.fileName then
+            local taken = {}
+            for _, q in ipairs(PF.list) do if q ~= p and q.fileName then taken[string.lower(q.fileName)] = true end end
+            local fname, n = base .. ".json", 2
+            while taken[string.lower(fname)] do fname = base .. "_" .. n .. ".json"; n = n + 1 end
+            p.fileName = fname
+        end
+        p.fileBase = base
+        local payload = HttpS:JSONEncode({ v = 1, prefab = { name = p.name, cat = p.cat, blocks = p.blocks, bottom = p.bottom, count = p.count } })
+        if written[p.id] == payload then return true end
+        ensurePrefabsFolder()
+        for _, dir in ipairs({ prefabsFolder, folderName, "" }) do
+            local path = (dir ~= "" and (dir .. "/") or "") .. p.fileName
+            local okW = pcall(writefile, path, payload)
+            if okW and fileOk(path) then
+                written[p.id] = payload
+                PF.exportDir = dir
+                return true
+            end
+        end
+        return false
+    end
     local function saveFile()
         local ok = pcall(function()
             if not writefile then error("no writefile") end
             writefile(PF.file, HttpS:JSONEncode({ v = 1, prefabs = PF.list }))
         end)
         if not ok then showToast("Could not write the prefab file (kept in memory only)", colorEliminarCard) end
+        local fails = 0
+        for _, p in ipairs(PF.list) do
+            local okE, res = pcall(exportOne, p)
+            if not (okE and res) then fails = fails + 1 end
+        end
+        if fails > 0 then showToast("Could not write " .. fails .. " prefab .json file(s) to the workspace", colorEliminarCard) end
     end
+    function PF.rescan()
+        local n = importExternalJsonFiles()
+        if n > 0 then saveFile() end
+        return n
+    end
+    -- primera pasada: asegura que los prefabs ya guardados tengan su propio archivo .json
     loadFile()
     local importedCount = importExternalJsonFiles()
     if importedCount > 0 then
@@ -3177,6 +3256,9 @@ do
             warn("Imported JSON prefabs are available for this session but could not be saved to PAT_Prefabs.json")
         end
     end
+
+    -- NOTA (MODIFICADO): los prefabs ya guardados antes tambien reciben su archivo .json individual
+    if #PF.list > 0 then task.spawn(function() task.wait(1.5); pcall(saveFile) end) end
 
     local function findById(id)
         for i, p in ipairs(PF.list) do if p.id == id then return p, i end end
@@ -3656,6 +3738,7 @@ do
         if not armConfirm(delBtn, "DELETE PREFAB", "SURE?", "_cfDel") then return end
         delBtn.Text = "DELETE PREFAB"
         table.remove(PF.list, i)
+        pcall(removeFile, p)   -- NOTA: tambien se borra su archivo .json
         local old = PF.vpCache[p.id]; if old then old:Destroy(); PF.vpCache[p.id] = nil end
         PF.sel = nil; nameBox.Text = ""
         saveFile(); refreshSlots(); playUISound()
@@ -3829,6 +3912,13 @@ do
         end
     end
     pfEditorBtn.MouseButton1Click:Connect(function()
+        if not pfMenu.Visible then
+            -- NOTA (MODIFICADO): al abrir el panel se buscan archivos .json nuevos en "Prefabs JSON" (enviados por amigos)
+            pcall(function()
+                local n = PF.rescan and PF.rescan() or 0
+                if n > 0 then refreshSlots(); showToast("Imported " .. n .. " prefab file(s)", colorActivo) end
+            end)
+        end
         if pfMenu.Visible then closePF() else openPF() end
     end)
     track(Services.UserInput.InputBegan:Connect(function(input)
