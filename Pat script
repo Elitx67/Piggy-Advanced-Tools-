@@ -835,23 +835,32 @@ function forceUpdate(target, mode)
             pcall(function() commitMove:InvokeServer(container, expectedCF) end)
             local currentTimestamp = tick()
             moveTimestamps[container] = currentTimestamp
-            task.delay(0.6, function()
-                if moveTimestamps[container] == currentTimestamp then
-                    moveTimestamps[container] = nil
-                    if container and container.Parent then
-                        local actualCF = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
-                        if (actualCF.Position - originalCF.Position).Magnitude < 0.1 and (expectedCF.Position - originalCF.Position).Magnitude > 0.1 then
-                            pcall(function() commitMove:InvokeServer(container, expectedCF) end)
-                            task.wait(0.4)
-                            if container and container.Parent then
-                                local a2 = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
-                                if (a2.Position - originalCF.Position).Magnitude < 0.1 then
-                                    showToast("Server rejected the move (Out of bounds)", colorEliminarCard)
-                                end
-                            end
-                        end
+            -- NOTA (MODIFICADO): ya no avisa a los 0.6 s (el servidor puede tardar y al final SI aprueba). Se espera
+            -- hasta ~2.5 s, se reintenta una vez, no avisa mientras sigues arrastrando, y si de verdad lo rechaza
+            -- el bloque se REVIERTE a su estado anterior.
+            task.spawn(function()
+                local function stale() return moveTimestamps[container] ~= currentTimestamp or not container or not container.Parent end
+                local function reached()
+                    local a2 = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+                    return (a2.Position - expectedCF.Position).Magnitude < 0.15
+                end
+                if (expectedCF.Position - originalCF.Position).Magnitude <= 0.1 then return end
+                local t0, resent = tick(), false
+                while tick() - t0 < 2.5 do
+                    task.wait(0.15)
+                    if stale() or isDragging then return end
+                    if reached() then return end
+                    if not resent and tick() - t0 > 1.0 then
+                        resent = true
+                        pcall(function() commitMove:InvokeServer(container, expectedCF) end)
                     end
                 end
+                if stale() or isDragging or reached() then return end
+                moveTimestamps[container] = nil
+                pcall(function() container:PivotTo(originalCF) end)
+                lastCFs[container] = originalCF
+                pcall(function() proxyDirty = true; updateProxy() end)
+                showToast("Server rejected the move (Out of bounds) - reverted", colorEliminarCard)
             end)
         end
     elseif mode == "scale" or mode == "mirrorCopy" then
@@ -867,16 +876,31 @@ function forceUpdate(target, mode)
             local expectedSize = finalSize
             local currentTimestamp = tick()
             moveTimestamps[container] = currentTimestamp
-            task.delay(0.6, function()
-                if moveTimestamps[container] == currentTimestamp then
-                    moveTimestamps[container] = nil
-                    if container and container.Parent then
-                        local actualSize = getObjSize(container)
-                        if (actualSize - expectedSize).Magnitude > 0.1 then
-                            showToast("Server rejected the resize (Limit reached)", colorEliminarCard)
-                        end
+            local preSnap = nil
+            pcall(function()
+                local top = undoStack[#undoStack]
+                if top and top.group then
+                    for _, sn in ipairs(top.group) do if sn.instance == container then preSnap = sn end end
+                end
+            end)
+            task.spawn(function()
+                local function stale() return moveTimestamps[container] ~= currentTimestamp or not container or not container.Parent end
+                local function reached() return (getObjSize(container) - expectedSize).Magnitude <= 0.1 end
+                local t0, resent = tick(), false
+                while tick() - t0 < 2.5 do
+                    task.wait(0.15)
+                    if stale() or isDragging then return end
+                    if reached() then return end
+                    if not resent and tick() - t0 > 1.0 then
+                        resent = true
+                        if rf then pcall(PAT_ScaleCommit, container, rf) else invokeResize(container, container:GetPivot(), expectedSize) end
                     end
                 end
+                if stale() or isDragging or reached() then return end
+                moveTimestamps[container] = nil
+                if preSnap then pcall(restoreSnapshot, preSnap) end
+                pcall(function() proxyDirty = true; updateProxy() end)
+                showToast("Server rejected the resize (Limit reached) - reverted", colorEliminarCard)
             end)
         end
     end
@@ -5903,21 +5927,43 @@ local function runNegate(placeFunc, moveFunc, destroyFunc, fillFunc)
             local asset = (plan.shape == "box") and (findOriginalAsset(getAssetName(container)) or stdAsset) or stdAsset
 
             local newBlocks, bad = {}, false
-            for _, piece in ipairs(plan.pieces) do
-                local pcf = plan.cf * CFrame.new(piece.center)
-                local tempCF = pcf + Vector3.new(math.random(100,500), 100, math.random(100,500))
-                local okP, nb = pcall(function() return placeFunc:InvokeServer(asset, tempCF, brick, mat) end)
-                if okP and nb and nb.Parent then
-                    invokeResize(nb, tempCF, piece.size)
-                    pcall(function() moveFunc:InvokeServer(nb, pcf) end)
-                    newBlocks[#newBlocks+1] = nb
-                else
-                    bad = true
-                    break
+            -- NOTA (MODIFICADO): las piezas de bloques tipo "box" (texture block, etc.) se crean con el MISMO pipeline que
+            -- crear/copiar/prefabs (PAT_Clone: plantilla correcta + tamano verificado + ajustes copiados). Antes se llamaba
+            -- PlaceBlock con el asset "original" y el servidor lo rechazaba -> "Server rejected the cut".
+            local specBase = nil
+            if plan.shape == "box" then pcall(function() specBase = PAT_Clone.readSpec(container) end) end
+            if specBase and specBase.tpl then
+                local items = {}
+                for _, piece in ipairs(plan.pieces) do
+                    items[#items + 1] = {
+                        spec = { src = {}, name = specBase.name, tpl = specBase.tpl, color = brick, material = mat,
+                                 size = piece.size, useBounds = true, parts = nil, cfg = specBase.cfg, gate = false },
+                        cf = plan.cf * CFrame.new(piece.center) }
                 end
-                built = built + 1
+                if PAT_Hist then PAT_Hist.busy = true end
+                local okR, created = pcall(PAT_Clone.run, items)
+                if PAT_Hist then PAT_Hist.busy = false end
+                if okR and created then for _, nb in ipairs(created) do newBlocks[#newBlocks + 1] = nb end end
+                if not okR or #newBlocks ~= #items then bad = true end
+                built = built + #newBlocks
                 negateProgressText.Text = "rebuilding: "..built.."/"..total
-                task.wait(fastBuild and 0.01 or 0.03)
+            else
+                for _, piece in ipairs(plan.pieces) do
+                    local pcf = plan.cf * CFrame.new(piece.center)
+                    local tempCF = pcf + Vector3.new(math.random(100,500), 100, math.random(100,500))
+                    local okP, nb = pcall(function() return placeFunc:InvokeServer(asset, tempCF, brick, mat) end)
+                    if okP and nb and nb.Parent then
+                        invokeResize(nb, tempCF, piece.size)
+                        pcall(function() moveFunc:InvokeServer(nb, pcf) end)
+                        newBlocks[#newBlocks+1] = nb
+                    else
+                        bad = true
+                        break
+                    end
+                    built = built + 1
+                    negateProgressText.Text = "rebuilding: "..built.."/"..total
+                    task.wait(fastBuild and 0.01 or 0.03)
+                end
             end
 
             if bad then
@@ -8895,7 +8941,7 @@ function PAT_Clone.run(items)
         end
     end
     if failed > 0 then showToast("Could not copy " .. failed .. " block(s)", colorEliminarCard) end
-    if #created > 0 and PAT_Hist and PAT_Hist.pushCreate then pcall(PAT_Hist.pushCreate, created); if PAT_Hist.blink then pcall(PAT_Hist.blink, created) end end -- NOTA: colocar queda en el historial
+    if #created > 0 and PAT_Hist and PAT_Hist.pushCreate then pcall(PAT_Hist.pushCreate, created); if PAT_Hist.blink and not PAT_Hist.busy then pcall(PAT_Hist.blink, created) end end -- NOTA: colocar queda en el historial
     return created, failed, map
 end
 
