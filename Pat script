@@ -2139,7 +2139,7 @@ hLayout.FillDirection=Enum.FillDirection.Horizontal; hLayout.Padding=UDim.new(0,
 hLayout.HorizontalAlignment=Enum.HorizontalAlignment.Center
 
 function createHistoryBtn(imgId)
-    local sz = math.clamp(math.floor((infoW-40)/4),28,44)
+    local sz = math.clamp(math.floor((infoW-40)/5),28,44)
     local btn = Instance.new("ImageButton",historyCont)
     btn.Size=UDim2.fromOffset(sz,sz); btn.BackgroundColor3=toolColors.cards
     btn.BackgroundTransparency=0; btn.Image="rbxassetid://"..imgId; btn.ScaleType=Enum.ScaleType.Fit
@@ -2148,6 +2148,9 @@ function createHistoryBtn(imgId)
 end
 
 -- NOTA (MODIFICADO): undo/redo ya no estan aqui; ahora viven arriba a la derecha (ver PAT_Hist).
+-- NOTA (MODIFICADO): boton DELETE (icono 126385141734232) en el hueco donde estaba redo, justo antes de convert.
+deleteBtn     = createHistoryBtn("126385141734232")
+deleteBtn.Name = "PAT_DeleteBtn"
 convertBtn    = createHistoryBtn(iconIds.convert)
 negatePanelBtn = createHistoryBtn(iconIds.negate)
 mirrorCopyBtn = createHistoryBtn(iconIds.mirror)
@@ -3880,763 +3883,7 @@ do
     end))
 end
 
-PAT_BP = { cats = {}, recent = {}, color = BrickColor.new("Medium stone grey"), material = "SmoothPlastic", keep = false, thumbs = {}, hide = false, _was = nil }
-
-do
-    local BP = PAT_BP
-    local HttpS = Services.Http
-    if type(PAT_Set.data.recent) == "table" then BP.recent = PAT_Set.data.recent end
-    if PAT_Set.data.bpColor then pcall(function() BP.color = BrickColor.new(PAT_Set.data.bpColor) end) end
-    if PAT_Set.data.bpMaterial and Enum.Material[PAT_Set.data.bpMaterial] then BP.material = PAT_Set.data.bpMaterial end
-
-    local COLORS = { "Medium stone grey", "White", "Really black", "Bright red", "Bright blue", "Bright yellow", "Bright green", "Hot pink", "Neon orange", "Dark stone grey", "Brown", "Lime green" }
-    local MATERIALS = { "Plastic", "SmoothPlastic", "Wood", "WoodPlanks", "Brick", "Concrete", "Metal", "Neon", "Glass", "Grass", "Sand", "Ice", "Marble", "Granite" }
-
-    local function pretty(n)
-        local s = string.gsub(n, "(%l)(%u)", "%1 %2")
-        return string.upper(s)
-    end
-
-    function BP.scan()
-        BP.cats = {}
-        local root = Services.Replicated:FindFirstChild("Blocks")
-        if not root then return end
-        local function pickTpl(item)
-            local t = item:FindFirstChild(item.Name)
-            if t and (t:IsA("Model") or t:IsA("BasePart")) then return t, nil end
-            local first, hasModel = nil, false
-            for _, ch in ipairs(item:GetChildren()) do
-                if ch:IsA("Model") or ch:IsA("BasePart") then
-                    if ch:IsA("Model") then hasModel = true end
-                    first = first or ch
-                end
-            end
-            if first then return first, ((item:IsA("Model") or item:IsA("BasePart")) and item or nil) end
-            if item:IsA("Model") or item:IsA("BasePart") then return item, nil end
-            return nil, nil
-        end
-        for _, cat in ipairs(root:GetChildren()) do
-            local list = {}
-            for _, item in ipairs(cat:GetChildren()) do
-                local tpl, alt = pickTpl(item)
-                if tpl then list[#list + 1] = { name = item.Name, tpl = tpl, alt = alt, cat = cat.Name } end
-            end
-            table.sort(list, function(a, b) return a.name < b.name end)
-            if #list > 0 then BP.cats[#BP.cats + 1] = { name = cat.Name, items = list } end
-        end
-        local sbRoot = Services.Replicated:FindFirstChild("SpecialBlocks")
-        if sbRoot then
-            local list, seenN = {}, {}
-            for _, v in ipairs(sbRoot:GetDescendants()) do
-                if v:IsA("Model") and v.Parent and v.Parent.Name == v.Name and not seenN[v.Name] then
-                    seenN[v.Name] = true
-                    list[#list + 1] = { name = v.Name, tpl = v, cat = "special" }
-                end
-            end
-            table.sort(list, function(a, b) return a.name < b.name end)
-            if #list > 0 then BP.cats[#BP.cats + 1] = { name = "special", items = list } end
-        end
-        local pref = { basic = 1, items = 2, lights = 3, decoration = 4, npcs = 5, events = 6, links = 7, audiolinks = 8 }
-        local function rank(n) return pref[string.lower((string.gsub(n, "[%s_]", "")))] or 50 end
-        table.sort(BP.cats, function(a, b)
-            local ra, rb = rank(a.name), rank(b.name)
-            if ra ~= rb then return ra < rb end
-            return a.name < b.name
-        end)
-    end
-
-    function BP.findItem(name)
-        for _, c in ipairs(BP.cats) do
-            for _, it in ipairs(c.items) do if it.name == name then return it end end
-        end
-        return nil
-    end
-
-    local function clean(inst)
-        for _, d in ipairs(inst:GetDescendants()) do
-            if d:IsA("LuaSourceContainer") or d:IsA("Sound") then d:Destroy() end
-        end
-    end
-    function BP.thumb(item)
-        local vp = Instance.new("ViewportFrame")
-        vp.Size = UDim2.fromScale(1, 1); vp.BackgroundTransparency = 1; vp.BorderSizePixel = 0
-        vp.Ambient = Color3.fromRGB(170, 170, 170); vp.LightColor = Color3.new(1, 1, 1)
-        local clone = item.tpl:Clone()
-        clean(clone)
-        clone.Parent = vp
-        local ok, cf, sz = pcall(function()
-            if clone:IsA("BasePart") then return clone.CFrame, clone.Size end
-            return clone:GetBoundingBox()
-        end)
-        if not ok then vp:Destroy(); return nil end
-        local cam = Instance.new("Camera"); cam.FieldOfView = 50
-        local r = math.max(sz.Magnitude / 2, 1)
-        local dist = r / math.sin(math.rad(25)) * 1.05
-        cam.CFrame = CFrame.lookAt(cf.Position + Vector3.new(1, 0.75, 1).Unit * dist, cf.Position)
-        cam.Parent = vp; vp.CurrentCamera = cam
-        return vp
-    end
-
-    local TWN = Services.Tweens
-    local FS = IS_MOBILE and 12 or 13
-    local FAVC = Color3.fromRGB(255, 214, 90)
-    BP.fav = {}
-    if type(PAT_Set.data.bpFav) == "table" then for _, n in ipairs(PAT_Set.data.bpFav) do BP.fav[n] = true end end
-    local function saveFav()
-        local arr = {}
-        for n in pairs(BP.fav) do arr[#arr + 1] = n end
-        table.sort(arr)
-        PAT_Set.set("bpFav", arr)
-    end
-    local function lower(n) return string.lower((string.gsub(n, "(%l)(%u)", "%1 %2"))) end
-    BP.sortAsc = true
-    BP.cols = tonumber(PAT_Set.data.bpCols) or 0
-    BP.opts = { shadow = false, noclip = false, transparent = false, invisible = false }
-    if type(PAT_Set.data.bpOpts) == "table" then
-        for k in pairs(BP.opts) do BP.opts[k] = PAT_Set.data.bpOpts[k] == true end
-    end
-    BP.sel = nil
-    BP.showInfo = true
-
-    local bpMenu = Instance.new("Frame", ModalUI)
-    bpMenu.Name = "BlockMenu"
-    local W = IS_MOBILE and math.clamp(getViewport().X * 0.96, 320, 760) or 760
-    local H = IS_MOBILE and math.clamp(getViewport().Y * 0.92, 300, 470) or 490
-    W, H = clampPanelSize(W, H)
-    bpMenu.Size = UDim2.fromOffset(W, H)
-    bpMenu.Position = UDim2.new(0.5, 0, 0.5, 0)
-    bpMenu.AnchorPoint = Vector2.new(0.5, 0.5)
-    bpMenu.BackgroundColor3 = toolColors.inner
-    bpMenu.Visible = false
-    bpMenu.BorderSizePixel = 0
-    Instance.new("UICorner", bpMenu).CornerRadius = UDim.new(0, 16)
-    local bst = Instance.new("UIStroke", bpMenu)
-    bst.Color = colorBordeEspecial; bst.Thickness = 3; bst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-
-    local function lbl(parent, text, size, pos, ts, z)
-        local l = Instance.new("TextLabel", parent)
-        l.Size = size; l.Position = pos; l.Text = text; l.BackgroundTransparency = 1; l.BorderSizePixel = 0
-        l.Font = Enum.Font.GothamBold; l.TextColor3 = TEXT_COLOR; l.TextSize = ts or FS; l.ZIndex = z or 3
-        return l
-    end
-    local function mkBtn(parent, text, size, pos, color, z)
-        local b = Instance.new("TextButton", parent)
-        b.Size = size; b.Position = pos; b.Text = text; b.BackgroundColor3 = color or toolColors.cards
-        b.Font = Enum.Font.GothamBold; b.TextColor3 = TEXT_COLOR; b.TextSize = FS; b.BorderSizePixel = 0
-        b.AutoButtonColor = true; b.ZIndex = z or 3
-        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-        return b
-    end
-
-    local titleL = lbl(bpMenu, "blocks", UDim2.fromOffset(80, 46), UDim2.new(0, 14, 0, 0), IS_MOBILE and 18 or 17, 4)
-    titleL.TextXAlignment = Enum.TextXAlignment.Left; titleL.Font = Enum.Font.GothamBlack
-    local countL = lbl(bpMenu, "", UDim2.fromOffset(70, 46), UDim2.new(0, 84, 0, 0), 10, 4)
-    countL.TextXAlignment = Enum.TextXAlignment.Left; countL.TextTransparency = 0.25
-
-    local closeBtn = Instance.new("ImageButton", bpMenu)
-    closeBtn.Size = UDim2.fromOffset(IS_MOBILE and 34 or 30, IS_MOBILE and 34 or 30)
-    closeBtn.Position = UDim2.new(1, -(IS_MOBILE and 42 or 38), 0, 6)
-    closeBtn.BackgroundColor3 = toolColors.cards; closeBtn.Image = "rbxassetid://" .. iconIds.close
-    closeBtn.BorderSizePixel = 0; closeBtn.ZIndex = 4
-    Instance.new("UICorner", closeBtn).CornerRadius = UDim.new(0, 10)
-
-    local sortBtn = mkBtn(bpMenu, "a-z", UDim2.fromOffset(46, 30), UDim2.new(1, -(IS_MOBILE and 42 or 38) - 52, 0, 8), toolColors.cards, 4)
-    local search = Instance.new("TextBox", bpMenu)
-    search.Size = UDim2.new(1, -(150 + 52 + 56 + (IS_MOBILE and 42 or 38)), 0, 30); search.Position = UDim2.new(0, 150, 0, 8)
-    search.BackgroundColor3 = Color3.fromHex("E07273"); search.TextColor3 = TEXT_COLOR
-    search.PlaceholderText = "search blocks..."; search.PlaceholderColor3 = Color3.fromHex("8A4A4B")
-    search.Text = ""; search.ClearTextOnFocus = false; search.Font = Enum.Font.GothamBold
-    search.TextSize = FS; search.BorderSizePixel = 0; search.ZIndex = 4; search.TextXAlignment = Enum.TextXAlignment.Left
-    Instance.new("UICorner", search).CornerRadius = UDim.new(0, 15)
-    local sp = Instance.new("UIPadding", search); sp.PaddingLeft = UDim.new(0, 12)
-
-    local bodyY = 54
-    local bodyH = H - bodyY - 10
-    local catW = IS_MOBILE and 100 or 124
-    local rcW = IS_MOBILE and 100 or 116
-    local infoH = 84
-
-    local catScroll = Instance.new("ScrollingFrame", bpMenu)
-    catScroll.Size = UDim2.fromOffset(catW, bodyH); catScroll.Position = UDim2.new(0, 8, 0, bodyY)
-    catScroll.BackgroundColor3 = toolColors.cards; catScroll.BorderSizePixel = 0
-    catScroll.ScrollBarThickness = 3; catScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    catScroll.CanvasSize = UDim2.new(0, 0, 0, 0); catScroll.ScrollingDirection = Enum.ScrollingDirection.Y
-    Instance.new("UICorner", catScroll).CornerRadius = UDim.new(0, 12)
-    local cp = Instance.new("UIPadding", catScroll); cp.PaddingTop = UDim.new(0, 6); cp.PaddingLeft = UDim.new(0, 6); cp.PaddingRight = UDim.new(0, 6); cp.PaddingBottom = UDim.new(0, 6)
-    local cl = Instance.new("UIListLayout", catScroll); cl.Padding = UDim.new(0, 5); cl.SortOrder = Enum.SortOrder.LayoutOrder
-
-    local gridX = catW + 16
-    local gridW = W - gridX - rcW - 16
-    local function gridHeight() return BP.showInfo and (bodyH - infoH - 6) or bodyH end
-    local gridScroll = Instance.new("ScrollingFrame", bpMenu)
-    gridScroll.Size = UDim2.fromOffset(gridW, gridHeight()); gridScroll.Position = UDim2.new(0, gridX, 0, bodyY)
-    gridScroll.BackgroundColor3 = toolColors.settingsBG; gridScroll.BorderSizePixel = 0
-    gridScroll.ScrollBarThickness = 5; gridScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    gridScroll.CanvasSize = UDim2.new(0, 0, 0, 0); gridScroll.ScrollingDirection = Enum.ScrollingDirection.Y
-    Instance.new("UICorner", gridScroll).CornerRadius = UDim.new(0, 12)
-    local gp = Instance.new("UIPadding", gridScroll); gp.PaddingTop = UDim.new(0, 6); gp.PaddingLeft = UDim.new(0, 6); gp.PaddingRight = UDim.new(0, 10); gp.PaddingBottom = UDim.new(0, 6)
-    local grid = Instance.new("UIGridLayout", gridScroll)
-    grid.CellPadding = UDim2.fromOffset(5, 5); grid.SortOrder = Enum.SortOrder.LayoutOrder
-    local emptyL = lbl(gridScroll, "", UDim2.new(1, 0, 0, 40), UDim2.new(), 12, 3)
-    emptyL.Visible = false; emptyL.TextTransparency = 0.3; emptyL.LayoutOrder = -1
-
-    local function autoCols() return (gridW >= 400) and 6 or ((gridW >= 290) and 4 or 3) end
-    local function applyCols()
-        local cols = (BP.cols and BP.cols > 0) and BP.cols or autoCols()
-        local usable = gridW - 16 - 5 * (cols - 1)
-        local cw = math.floor(usable / cols)
-        grid.CellSize = UDim2.fromOffset(cw, cw + 18)
-        return cols
-    end
-    applyCols()
-
-    local infoBar = Instance.new("Frame", bpMenu)
-    infoBar.Size = UDim2.fromOffset(gridW, infoH); infoBar.Position = UDim2.new(0, gridX, 0, bodyY + gridHeight() + 6)
-    infoBar.BackgroundColor3 = toolColors.settingsBG; infoBar.BorderSizePixel = 0; infoBar.Visible = BP.showInfo
-    Instance.new("UICorner", infoBar).CornerRadius = UDim.new(0, 12)
-    local infoPrev = Instance.new("Frame", infoBar)
-    infoPrev.Size = UDim2.fromOffset(infoH - 14, infoH - 14); infoPrev.Position = UDim2.fromOffset(7, 7)
-    infoPrev.BackgroundColor3 = colorRow; infoPrev.BorderSizePixel = 0
-    Instance.new("UICorner", infoPrev).CornerRadius = UDim.new(0, 10)
-    local infoName = lbl(infoBar, "select a block", UDim2.new(1, -(infoH + 84), 0, 24), UDim2.fromOffset(infoH, 6), IS_MOBILE and 15 or 16, 3)
-    infoName.TextXAlignment = Enum.TextXAlignment.Left; infoName.TextTruncate = Enum.TextTruncate.AtEnd; infoName.Font = Enum.Font.GothamBlack
-    local infoTxt = lbl(infoBar, "tap a block to see its details", UDim2.new(1, -(infoH + 84), 0, infoH - 34), UDim2.fromOffset(infoH, 30), 11, 3)
-    infoTxt.TextXAlignment = Enum.TextXAlignment.Left; infoTxt.TextYAlignment = Enum.TextYAlignment.Top
-    infoTxt.TextWrapped = true; infoTxt.Font = Enum.Font.Gotham
-    local placeBtn = mkBtn(infoBar, "place", UDim2.fromOffset(70, 36), UDim2.new(1, -78, 0.5, -18), colorActivo, 3)
-    placeBtn.TextSize = IS_MOBILE and 14 or 14
-
-    local rcX = W - rcW - 8
-    local infoToggle = mkBtn(bpMenu, "i", UDim2.fromOffset(34, 34), UDim2.fromOffset(rcX, bodyY), toolColors.cards, 3)
-    infoToggle.TextSize = 18; infoToggle.Font = Enum.Font.GothamBlack
-    local colsBtn = mkBtn(bpMenu, "", UDim2.fromOffset(rcW - 40, 34), UDim2.fromOffset(rcX + 40, bodyY), toolColors.cards, 3)
-    colsBtn.TextSize = 11
-    local function colsText() colsBtn.Text = "cols: " .. ((BP.cols and BP.cols > 0) and BP.cols or "auto") end
-    colsText()
-
-    local card = Instance.new("TextButton", bpMenu)
-    card.Size = UDim2.fromOffset(rcW, rcW - 6); card.Position = UDim2.fromOffset(rcX, bodyY + 42)
-    card.BackgroundColor3 = toolColors.cards; card.Text = ""; card.BorderSizePixel = 0; card.AutoButtonColor = true; card.ZIndex = 3
-    Instance.new("UICorner", card).CornerRadius = UDim.new(0, 12)
-    local cardIn = Instance.new("Frame", card)
-    cardIn.Size = UDim2.new(1, -12, 1, -12); cardIn.Position = UDim2.fromOffset(6, 6)
-    cardIn.BackgroundColor3 = colorRow; cardIn.BorderSizePixel = 0; cardIn.ZIndex = 4
-    Instance.new("UICorner", cardIn).CornerRadius = UDim.new(0, 10)
-    local cSq = Instance.new("Frame", cardIn)
-    cSq.Size = UDim2.new(0.55, 0, 0.55, 0); cSq.Position = UDim2.new(0.1, 0, 0.08, 0); cSq.BorderSizePixel = 0; cSq.ZIndex = 5
-    Instance.new("UICorner", cSq).CornerRadius = UDim.new(0, 8)
-    local cBall = Instance.new("Frame", cardIn)
-    cBall.Size = UDim2.new(0.5, 0, 0.5, 0); cBall.Position = UDim2.new(0.38, 0, 0.3, 0); cBall.BorderSizePixel = 0; cBall.ZIndex = 6
-    Instance.new("UICorner", cBall).CornerRadius = UDim.new(1, 0)
-    local bg = Instance.new("UIGradient", cBall)
-    bg.Color = ColorSequence.new(Color3.new(1, 1, 1), Color3.fromRGB(150, 150, 150)); bg.Rotation = 45
-    local cName = lbl(cardIn, "", UDim2.new(1, -4, 0, 14), UDim2.new(0, 2, 1, -16), 9, 7)
-    cName.TextTruncate = Enum.TextTruncate.AtEnd
-    function BP.refreshCard()
-        cSq.BackgroundColor3 = BP.color.Color
-        cBall.BackgroundColor3 = BP.color.Color
-        cName.Text = lower(BP.material)
-    end
-    BP.refreshCard()
-
-    BP.keep = false
-
-    local pops = {}
-    local animTok = 0
-    BP.isOpen = false
-    function BP.close()
-        if not BP.isOpen then return end
-        BP.isOpen = false
-        animTok = animTok + 1
-        local tk = animTok
-        for _, f in ipairs(pops) do pcall(f) end
-        TWN:Create(bpMenu, TweenInfo.new(0.3, Enum.EasingStyle.Quart, Enum.EasingDirection.In), { Position = UDim2.new(0.5, 0, 1.5, 0) }):Play()
-        task.delay(0.35, function()
-            if tk == animTok then bpMenu.Visible = false end
-        end)
-    end
-    closeBtn.MouseButton1Click:Connect(function() playUISound(); BP.close() end)
-
-    local OPT_ALIASES = {
-        shadow = { names = { "shadow", "shadows", "castshadow" }, on = true },
-        noclip = { names = { "noclip", "cancollide", "collide", "collision" }, on = true, invertName = "cancollide" },
-        transparent = { names = { "transparent", "transparency" }, on = true },
-        invisible = { names = { "invisible", "hidden" }, on = true },
-    }
-    local warned = {}
-    function BP.applyOpts(inst)
-        local any = false
-        for _, v in pairs(BP.opts) do if v then any = true end end
-        if not any or not inst or not inst.Parent then return end
-        local fns = getFunctions()
-        local ubs = fns and fns:FindFirstChild("UpdateBlockSettings")
-        local conf = inst:FindFirstChild("Configuration") or inst:WaitForChild("Configuration", 2)
-        if not (ubs and conf) then return end
-        local diff = {}
-        for key, on in pairs(BP.opts) do
-            if on then
-                local def = OPT_ALIASES[key]
-                local found = nil
-                for _, v in ipairs(conf:GetChildren()) do
-                    if v:IsA("ValueBase") then
-                        local n = string.lower((string.gsub(v.Name, "[%s_]", "")))
-                        for _, a in ipairs(def.names) do if n == a then found = v; break end end
-                        if found then break end
-                    end
-                end
-                if found then
-                    local nl = string.lower(found.Name)
-                    local val
-                    if type(found.Value) == "boolean" then
-                        val = true
-                        if string.find(nl, "cancollide", 1, true) or string.find(nl, "collide", 1, true) or string.find(nl, "collision", 1, true) then val = false end
-                    elseif type(found.Value) == "number" then
-                        val = (key == "invisible") and 1 or 0.5
-                    end
-                    if val ~= nil then diff[found.Name] = val end
-                elseif not warned[key .. inst.Name] then
-                    warned[key .. inst.Name] = true
-                    showToast("'" .. inst.Name .. "' has no " .. key .. " setting", colorInactivo)
-                end
-            end
-        end
-        if next(diff) then pcall(function() ubs:InvokeServer(inst, diff) end) end
-    end
-
-    local function candidates(item)
-        local list, seen = {}, {}
-        local function add(t) if t and not seen[t] then seen[t] = true; list[#list + 1] = t end end
-        add(PAT_Clone.findTemplate(item.name))
-        add(item.tpl)
-        add(item.alt)
-        return list
-    end
-
-    function BP.place(item, cf)
-        local created = {}
-        local lastErr
-        for _, tpl in ipairs(candidates(item)) do
-            local spec = {
-                src = {}, name = item.name, tpl = tpl, color = BP.color,
-                material = Enum.Material[BP.material] or Enum.Material.SmoothPlastic,
-                size = Vector3.new(1, 1, 1), useBounds = false, parts = nil, cfg = nil, gate = false
-            }
-            beginUndoGroup()
-            local okr, res = pcall(PAT_Clone.run, { { spec = spec, cf = cf } })
-            endUndoGroup()
-            if okr and res and #res > 0 then created = res; break end
-            lastErr = okr and "server did not return the block" or tostring(res)
-        end
-        if #created > 0 then
-            for _, inst in ipairs(created) do BP.applyOpts(inst) end
-            selectedObjects = created; targetPart = created[1]
-            updateProxy(); updatePanel()
-        else
-            warn("[PAT blocks] could not place '" .. item.name .. "': " .. tostring(lastErr))
-        end
-        local r = BP.recent
-        for i = #r, 1, -1 do if r[i] == item.name then table.remove(r, i) end end
-        table.insert(r, 1, item.name)
-        while #r > 24 do table.remove(r) end
-        PAT_Set.set("recent", r)
-        return #created > 0
-    end
-
-    function BP.startGhost(item, startPt)
-        pcall(function() PAT_Ghost.detach() end)
-        for _, g in ipairs(workspace:GetChildren()) do
-            if g.Name == "PAT_BlockGhost" then pcall(function() g:Destroy() end) end
-        end
-        local ghost = Instance.new("Model"); ghost.Name = "PAT_BlockGhost"
-        local clone = (candidates(item)[1] or item.tpl):Clone()
-        clean(clone)
-        local function soften(d)
-            d.Anchored = true; d.CanCollide = false; d.CanQuery = false; d.CanTouch = false; d.CastShadow = false
-            if d.Transparency < 0.45 then d.Transparency = 0.45 end
-        end
-        if clone:IsA("BasePart") then soften(clone) end
-        for _, d in ipairs(clone:GetDescendants()) do if d:IsA("BasePart") then soften(d) end end
-
-        local c = workspace.CurrentCamera
-        local rp = RaycastParams.new()
-        rp.FilterType = Enum.RaycastFilterType.Exclude
-        local ex = {}
-        if lp.Character then ex[#ex + 1] = lp.Character end
-        if proxyPart then ex[#ex + 1] = proxyPart end
-        rp.FilterDescendantsInstances = ex
-        local o, d = c.CFrame.Position, c.CFrame.LookVector
-        local hit = workspace:Raycast(o, d * 150, rp)
-        local pt = hit and hit.Position or (o + d * 40)
-        pt = Vector3.new(math.floor(pt.X * 2 + 0.5) / 2, pt.Y, math.floor(pt.Z * 2 + 0.5) / 2)
-
-        clone.Parent = ghost
-        ghost.Parent = workspace
-        local ref0 = PAT_Clone.refCF(clone, item.name)
-        if clone:IsA("BasePart") then clone.CFrame = CFrame.new(pt) else clone:PivotTo(CFrame.new(pt) * ref0:Inverse() * clone:GetPivot()) end
-        local bcf, bsz
-        if clone:IsA("BasePart") then bcf, bsz = clone.CFrame, clone.Size else bcf, bsz = getModelVisualBox(clone) end
-        local bounds = Instance.new("Part")
-        bounds.Name = "PAT_GhostBounds"; bounds.Size = bsz; bounds.CFrame = bcf; bounds.Transparency = 1
-        bounds.Anchored = true; bounds.CanCollide = false; bounds.CanQuery = false; bounds.CanTouch = false
-        bounds.Parent = ghost
-        ghost.PrimaryPart = bounds
-        local bottom = bcf.Position.Y - bsz.Y / 2
-        if startPt then ghost:PivotTo(CFrame.new(startPt))
-        else ghost:PivotTo(ghost:GetPivot() + Vector3.new(0, pt.Y - bottom, 0)) end
-
-        pcall(clearH, true)
-        local function kill() PAT_Ghost.detach(); pcall(function() ghost:Destroy() end) end
-        -- NOTA (MODIFICADO): por defecto el bloque se CREA primero y luego se cambia tamano, ajustes y posicion
-        -- con el editor. El preview fantasma antiguo queda tras el ajuste "preview before placing".
-        if PAT_Set.data["t:place without preview"] == true then
-            local cf0 = (clone:IsA("BasePart") and clone.CFrame) or PAT_Clone.refCF(clone, item.name)
-            kill()
-            local okp, resp = pcall(BP.place, item, cf0)
-            if okp and resp then
-                pcall(function() if activateMove then activateMove() end end)
-                showToast("Placed - now resize, edit settings or move it", colorInfo)
-            else
-                showToast("Could not place the block", colorEliminarCard)
-            end
-            return
-        end
-        PAT_Ghost.start(ghost, bounds, "prefab", function()
-            local cf = (clone:IsA("BasePart") and clone.CFrame) or PAT_Clone.refCF(clone, item.name)
-            local center = ghost:GetPivot().Position
-            kill()
-            task.spawn(function()
-                local ok, res = pcall(BP.place, item, cf)
-                if not ok then
-                    warn("Block place error: " .. tostring(res))
-                    showToast("Could not place the block", colorEliminarCard)
-                elseif res == false then
-                    showToast("The server did not accept '" .. lower(item.name) .. "'", colorEliminarCard)
-                elseif BP.keep then
-                    BP.startGhost(item, center)
-                end
-            end)
-        end, function()
-            kill()
-            showToast("Block preview cancelled", colorInactivo)
-        end)
-        showToast("Move / rotate the preview, then CONFIRM", colorInfo)
-    end
-
-    local refreshGrid
-    local function updateInfo()
-        for _, c in ipairs(infoPrev:GetChildren()) do if c:IsA("ViewportFrame") then c:Destroy() end end
-        local it = BP.sel
-        if not it then
-            infoName.Text = "select a block"; infoTxt.Text = "tap a block to see its details"
-            return
-        end
-        infoName.Text = lower(it.name)
-        local lines = {}
-        pcall(function()
-            local sz
-            if it.tpl:IsA("BasePart") then sz = it.tpl.Size else local _, s2 = it.tpl:GetBoundingBox(); sz = s2 end
-            local n = it.tpl:IsA("BasePart") and 1 or 0
-            local colorful = it.tpl:IsA("BasePart") and it.tpl.Name == "ColorPart"
-            for _, d in ipairs(it.tpl:GetDescendants()) do
-                if d:IsA("BasePart") then n = n + 1; if d.Name == "ColorPart" then colorful = true end end
-            end
-            lines[#lines + 1] = "colorful: " .. (colorful and "yes" or "no") .. "     parts: " .. n
-            lines[#lines + 1] = string.format("size: %.1f x %.1f x %.1f", sz.X, sz.Y, sz.Z)
-        end)
-        lines[#lines + 1] = "category: " .. lower(it.cat) .. (PAT_Clone.isGate(it.tpl, it.name) and "   (link block)" or "")
-        infoTxt.Text = table.concat(lines, "\n")
-        local ok, vp = pcall(BP.thumb, it)
-        if ok and vp then vp.ZIndex = 4; vp.Parent = infoPrev end
-    end
-    local function startPlace(it)
-        BP.close()
-        task.spawn(function()
-            local ok, err = pcall(BP.startGhost, it)
-            if not ok then
-                warn("Block ghost error: " .. tostring(err))
-                showToast("Could not build the preview", colorEliminarCard)
-            end
-        end)
-    end
-    placeBtn.MouseButton1Click:Connect(function()
-        if not BP.sel then showToast("Tap a block first", colorInactivo); return end
-        playUISound(); startPlace(BP.sel)
-    end)
-    local function layoutInfo()
-        gridScroll.Size = UDim2.fromOffset(gridW, gridHeight())
-        infoBar.Position = UDim2.new(0, gridX, 0, bodyY + gridHeight() + 6)
-        infoBar.Visible = BP.showInfo
-        infoToggle.BackgroundColor3 = BP.showInfo and colorActivo or toolColors.cards
-    end
-    layoutInfo()
-    infoToggle.MouseButton1Click:Connect(function()
-        playUISound(); BP.showInfo = not BP.showInfo; layoutInfo()
-    end)
-
-    local pick = Instance.new("Frame", bpMenu)
-    pick.Name = "BlockPicker"; pick.Size = UDim2.fromScale(1, 1); pick.BackgroundColor3 = toolColors.inner
-    pick.BorderSizePixel = 0; pick.Visible = false; pick.ZIndex = 40
-    Instance.new("UICorner", pick).CornerRadius = UDim.new(0, 16)
-    local pTitle = lbl(pick, "colors & textures", UDim2.new(1, -60, 0, 40), UDim2.fromOffset(14, 0), IS_MOBILE and 17 or 16, 41)
-    pTitle.TextXAlignment = Enum.TextXAlignment.Left; pTitle.Font = Enum.Font.GothamBlack
-    local pClose = Instance.new("TextButton", pick)
-    pClose.Size = UDim2.fromOffset(IS_MOBILE and 64 or 58, 30); pClose.Position = UDim2.new(1, -(IS_MOBILE and 72 or 66), 0, 6)
-    pClose.BackgroundColor3 = toolColors.cards; pClose.Text = "hide"; pClose.Font = Enum.Font.GothamBold
-    pClose.TextColor3 = TEXT_COLOR; pClose.TextSize = FS; pClose.BorderSizePixel = 0; pClose.ZIndex = 41
-    Instance.new("UICorner", pClose).CornerRadius = UDim.new(0, 10)
-    local pSum = lbl(pick, "", UDim2.new(1, -28, 0, 24), UDim2.new(0, 14, 1, -32), 12, 41)
-    pSum.TextXAlignment = Enum.TextXAlignment.Left
-
-    local pY, pH = 46, H - 46 - 40
-    local lw = math.floor((W - 24) * 0.56)
-    local rw = W - 24 - lw - 8
-    local function mkScroll(x, w)
-        local sc = Instance.new("ScrollingFrame", pick)
-        sc.Size = UDim2.fromOffset(w, pH); sc.Position = UDim2.fromOffset(x, pY)
-        sc.BackgroundColor3 = toolColors.settingsBG; sc.BorderSizePixel = 0; sc.ZIndex = 41
-        sc.ScrollBarThickness = 5; sc.AutomaticCanvasSize = Enum.AutomaticSize.Y; sc.CanvasSize = UDim2.new()
-        Instance.new("UICorner", sc).CornerRadius = UDim.new(0, 12)
-        local pd = Instance.new("UIPadding", sc); pd.PaddingTop = UDim.new(0, 6); pd.PaddingLeft = UDim.new(0, 6); pd.PaddingRight = UDim.new(0, 10); pd.PaddingBottom = UDim.new(0, 6)
-        local g = Instance.new("UIGridLayout", sc); g.CellPadding = UDim2.fromOffset(5, 5); g.SortOrder = Enum.SortOrder.LayoutOrder
-        return sc, g
-    end
-    local colScroll, colGrid = mkScroll(12, lw)
-    local matScroll, matGrid = mkScroll(12 + lw + 8, rw)
-    local ccols = (lw >= 330) and 5 or 4
-    local cw = math.floor((lw - 16 - 5 * (ccols - 1)) / ccols)
-    colGrid.CellSize = UDim2.fromOffset(cw, math.floor(cw * 0.82))
-    local mcols = (rw >= 230) and 2 or 1
-    local mw = math.floor((rw - 16 - 5 * (mcols - 1)) / mcols)
-    matGrid.CellSize = UDim2.fromOffset(mw, 32)
-
-    local colItems, matItems = {}, {}
-    local pickBuilt = false
-    local function sumText() pSum.Text = "color: " .. string.lower(BP.color.Name) .. "   ·   texture: " .. lower(BP.material) end
-    local function markSel()
-        for _, c in ipairs(colItems) do
-            local on = (c.bc.Number == BP.color.Number)
-            c.st.Enabled = on
-        end
-        for _, m in ipairs(matItems) do
-            m.b.BackgroundColor3 = (m.name == BP.material) and colorActivo or colorRow
-        end
-        BP.refreshCard()
-        sumText()
-    end
-    local function buildPick()
-        if pickBuilt then return end
-        pickBuilt = true
-        local seen = {}
-        local order = 0
-        for i = 0, 127 do
-            local okc, bc = pcall(BrickColor.palette, i)
-            if okc and bc and not seen[bc.Number] then
-                seen[bc.Number] = true
-                order = order + 1
-                local b = Instance.new("TextButton", colScroll)
-                b.LayoutOrder = order; b.BackgroundColor3 = bc.Color; b.BorderSizePixel = 0; b.AutoButtonColor = true
-                b.ZIndex = 42; b.Font = Enum.Font.GothamBold; b.TextSize = 9; b.TextWrapped = true
-                b.TextYAlignment = Enum.TextYAlignment.Bottom
-                b.Text = string.lower(bc.Name)
-                local lum = bc.Color.R * 0.3 + bc.Color.G * 0.59 + bc.Color.B * 0.11
-                b.TextColor3 = (lum > 0.55) and Color3.new(0, 0, 0) or Color3.new(1, 1, 1)
-                Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-                local st = Instance.new("UIStroke", b)
-                st.Color = Color3.new(1, 1, 1); st.Thickness = 3; st.Enabled = false; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-                colItems[#colItems + 1] = { bc = bc, st = st }
-                b.MouseButton1Click:Connect(function()
-                    BP.color = bc
-                    PAT_Set.set("bpColor", bc.Name); playUISound(); markSel()
-                end)
-            end
-        end
-        local mats = {}
-        for _, m in ipairs(Enum.Material:GetEnumItems()) do
-            if m.Name ~= "Air" and m.Name ~= "Water" then mats[#mats + 1] = m.Name end
-        end
-        table.sort(mats)
-        for i, n in ipairs(mats) do
-            local b = Instance.new("TextButton", matScroll)
-            b.LayoutOrder = i; b.BackgroundColor3 = colorRow; b.BorderSizePixel = 0; b.ZIndex = 42
-            b.Font = Enum.Font.GothamBold; b.TextSize = IS_MOBILE and 11 or 12; b.TextColor3 = TEXT_COLOR
-            b.Text = lower(n); b.TextTruncate = Enum.TextTruncate.AtEnd
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 8)
-            matItems[#matItems + 1] = { b = b, name = n }
-            b.MouseButton1Click:Connect(function()
-                BP.material = n
-                PAT_Set.set("bpMaterial", n); playUISound(); markSel()
-            end)
-        end
-    end
-    local function closePick() pick.Visible = false end
-    pops[#pops + 1] = closePick
-    card.MouseButton1Click:Connect(function()
-        playUISound()
-        if pick.Visible then closePick(); return end
-        buildPick(); markSel()
-        pick.Visible = true
-    end)
-    pClose.MouseButton1Click:Connect(function() playUISound(); closePick() end)
-
-    local activeCat = nil
-    local thumbToken = 0
-    local catBtns = {}
-    local catNames = {}
-    local cardBtns = {}
-
-    local function itemsFor()
-        local q = string.lower(search.Text or "")
-        local out = {}
-        if q ~= "" then
-            for _, c in ipairs(BP.cats) do
-                for _, it in ipairs(c.items) do
-                    if string.find(string.lower(it.name), q, 1, true) or string.find(lower(it.name), q, 1, true) then out[#out + 1] = it end
-                end
-            end
-        elseif activeCat == "recent" then
-            for _, n in ipairs(BP.recent) do
-                local it = BP.findItem(n)
-                if it then out[#out + 1] = it end
-            end
-            return out
-        elseif activeCat == "favorite" then
-            for _, c in ipairs(BP.cats) do
-                for _, it in ipairs(c.items) do if BP.fav[it.name] then out[#out + 1] = it end end
-            end
-        else
-            for _, c in ipairs(BP.cats) do
-                if c.name == activeCat then for _, it in ipairs(c.items) do out[#out + 1] = it end; break end
-            end
-        end
-        table.sort(out, function(a, b)
-            if BP.sortAsc then return a.name < b.name end
-            return a.name > b.name
-        end)
-        return out
-    end
-
-    local function markSelected()
-        for _, cb in ipairs(cardBtns) do
-            cb.st.Enabled = (BP.sel ~= nil and cb.it == BP.sel)
-        end
-    end
-
-    refreshGrid = function()
-        thumbToken = thumbToken + 1
-        local tk = thumbToken
-        for _, v in pairs(BP.thumbs) do pcall(function() v.Parent = nil end) end
-        for _, ch in ipairs(gridScroll:GetChildren()) do
-            if ch:IsA("GuiObject") and ch ~= emptyL then ch:Destroy() end
-        end
-        cardBtns = {}
-        applyCols()
-        local list = itemsFor()
-        gridScroll.CanvasPosition = Vector2.new(0, 0)
-        countL.Text = #list .. " blocks"
-        emptyL.Visible = (#list == 0)
-        emptyL.Text = (activeCat == "favorite") and "no favorites yet - tap the star on a block" or ((activeCat == "recent") and "nothing placed yet" or "no blocks here")
-        local holders = {}
-        for i, it in ipairs(list) do
-            local b = Instance.new("TextButton", gridScroll)
-            b.LayoutOrder = i; b.Text = ""; b.AutoButtonColor = true; b.BorderSizePixel = 0
-            b.BackgroundColor3 = toolColors.cards
-            Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
-            local st = Instance.new("UIStroke", b)
-            st.Color = Color3.new(1, 1, 1); st.Thickness = 3; st.Enabled = (BP.sel == it); st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
-            cardBtns[#cardBtns + 1] = { it = it, st = st }
-            local holder = Instance.new("Frame", b)
-            holder.Size = UDim2.new(1, -8, 1, -24); holder.Position = UDim2.new(0, 4, 0, 4)
-            holder.BackgroundColor3 = colorRow; holder.BorderSizePixel = 0
-            Instance.new("UICorner", holder).CornerRadius = UDim.new(0, 8)
-            local nl = lbl(b, lower(it.name), UDim2.new(1, -4, 0, 16), UDim2.new(0, 2, 1, -19), 10, 3)
-            nl.TextTruncate = Enum.TextTruncate.AtEnd; nl.Font = Enum.Font.GothamBold
-            local star = Instance.new("TextButton", b)
-            star.Size = UDim2.fromOffset(22, 22); star.Position = UDim2.new(1, -25, 0, 3)
-            star.BackgroundTransparency = 1; star.BorderSizePixel = 0; star.ZIndex = 5
-            star.Text = BP.fav[it.name] and "★" or "☆"; star.TextSize = 17; star.Font = Enum.Font.GothamBold
-            star.TextColor3 = BP.fav[it.name] and FAVC or Color3.new(1, 1, 1); star.TextStrokeTransparency = 0.4
-            star.MouseButton1Click:Connect(function()
-                playUISound()
-                BP.fav[it.name] = (not BP.fav[it.name]) or nil
-                saveFav()
-                star.Text = BP.fav[it.name] and "★" or "☆"
-                star.TextColor3 = BP.fav[it.name] and FAVC or Color3.new(1, 1, 1)
-                if activeCat == "favorite" then refreshGrid() end
-            end)
-            local cached = BP.thumbs[it.tpl]
-            if cached then cached.Parent = holder else holders[#holders + 1] = { it = it, holder = holder } end
-            b.MouseButton1Click:Connect(function()
-                playUISound()
-                if BP.sel == it then startPlace(it); return end
-                BP.sel = it
-                markSelected(); updateInfo()
-            end)
-        end
-        task.spawn(function()
-            for n, h in ipairs(holders) do
-                if tk ~= thumbToken then return end
-                local ok, vp = pcall(BP.thumb, h.it)
-                if ok and vp then
-                    BP.thumbs[h.it.tpl] = vp
-                    if h.holder.Parent then vp.Parent = h.holder end
-                end
-                if n % 3 == 0 then task.wait() end
-            end
-        end)
-    end
-
-    local function refreshCats()
-        for _, b in ipairs(catBtns) do b:Destroy() end
-        catBtns = {}; catNames = { "recent", "favorite" }
-        for _, c in ipairs(BP.cats) do catNames[#catNames + 1] = c.name end
-        if not activeCat then activeCat = (#BP.cats > 0) and BP.cats[1].name or "recent" end
-        for i, n in ipairs(catNames) do
-            local txt = (n == "favorite") and "★ favorite" or lower(n)
-            local b = mkBtn(catScroll, txt, UDim2.new(1, 0, 0, IS_MOBILE and 34 or 32), UDim2.new(), (n == activeCat) and colorActivo or colorRow)
-            b.LayoutOrder = i; b.TextSize = IS_MOBILE and 12 or 13
-            b.MouseButton1Click:Connect(function()
-                activeCat = n; search.Text = ""
-                for j, bb in ipairs(catBtns) do bb.BackgroundColor3 = (catNames[j] == activeCat) and colorActivo or colorRow end
-                playUISound(); refreshGrid()
-            end)
-            catBtns[#catBtns + 1] = b
-        end
-    end
-
-    sortBtn.MouseButton1Click:Connect(function()
-        BP.sortAsc = not BP.sortAsc
-        sortBtn.Text = BP.sortAsc and "a-z" or "z-a"
-        playUISound(); refreshGrid()
-    end)
-    colsBtn.MouseButton1Click:Connect(function()
-        local order = { 0, 3, 4, 5, 6, 8 }
-        local idx = 1
-        for i, v in ipairs(order) do if v == (BP.cols or 0) then idx = i end end
-        BP.cols = order[idx % #order + 1]
-        PAT_Set.set("bpCols", BP.cols)
-        colsText(); playUISound(); refreshGrid()
-    end)
-    search:GetPropertyChangedSignal("Text"):Connect(function()
-        if BP.isOpen then refreshGrid() end
-    end)
-
-    function BP.open()
-        if BP.isOpen then return end
-        BP.isOpen = true
-        animTok = animTok + 1
-        if #BP.cats == 0 then BP.scan() end
-        refreshCats(); refreshGrid(); updateInfo(); BP.refreshCard()
-        bpMenu.Visible = true
-        bpMenu.Position = UDim2.new(0.5, 0, 1.5, 0)
-        TWN:Create(bpMenu, TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out), { Position = UDim2.new(0.5, 0, 0.5, 0) }):Play()
-    end
-    function BP.toggle()
-        if BP.isOpen then BP.close() else BP.open() end
-    end
-    track(Services.UserInput.InputBegan:Connect(function(input)
-        if input.KeyCode == Enum.KeyCode.Escape and BP.isOpen then BP.close() end
-    end))
-end
+-- NOTA (MODIFICADO): el Block Menu (PAT_BP) fue ELIMINADO por completo. El boton con su icono ahora BORRA los bloques seleccionados.
 
 PAT_PL = { isOpen = false }
 do
@@ -5716,14 +4963,6 @@ local ok, err = pcall(function()
             local t = PAT_Clone.findTemplate(n)
             if t then return t, n end
         end
-        for _, c in ipairs(PAT_BP.cats or {}) do
-            for _, it in ipairs(c.items) do
-                local l = string.lower(it.name)
-                if string.find(l, "wedge", 1, true) and not string.find(l, "corner", 1, true) and not string.find(l, "long", 1, true) then
-                    return it.tpl, it.name
-                end
-            end
-        end
         return nil
     end
     function RD.createWedge()
@@ -5735,7 +4974,7 @@ local ok, err = pcall(function()
         local sp0 = PAT_Clone.readSpec(sel[1].obj)
         local spec = {
             src = {}, name = name, tpl = tpl,
-            color = sp0 and sp0.color or PAT_BP.color, material = sp0 and sp0.material or (Enum.Material[PAT_BP.material] or Enum.Material.SmoothPlastic),
+            color = sp0 and sp0.color or BrickColor.new("Medium stone grey"), material = sp0 and sp0.material or Enum.Material.SmoothPlastic,
             size = RD.wedgeSize(psize), useBounds = true, parts = nil, cfg = nil, gate = false }
         local cf = RD.wedgeCF(pivotCF)
         RD.busy = true
@@ -6172,7 +5411,7 @@ local ok, err = pcall(function()
         RD.docked = false; winW = IS_MOBILE and 340 or 380; winH = IS_MOBILE and 330 or 470; winX, winY = nil, nil
         dockText(); grip.Visible = true; layoutWin(); saveWin()
     end, 30)
-    textBlock(ps, "Shortcuts (PC)\nR  open / close this window\nB  block menu\nCtrl+C  copy selection\nCtrl+V  paste at the cursor\nCtrl+D  duplicate in place\nCtrl+Enter  create copies (window open)\nEsc  close", 118)
+    textBlock(ps, "Shortcuts (PC)\nR  open / close this window\nX  delete selected blocks\nCtrl+C  copy selection\nCtrl+V  paste at the cursor\nCtrl+D  duplicate in place\nCtrl+Enter  create copies (window open)\nEsc  close", 118)
 
     local pt = pages.tutorial
     header(pt, "TUTORIAL")
@@ -6199,7 +5438,7 @@ local ok, err = pcall(function()
         "multiple transformations: offset, rotation and resize are combined in every copy.",
         "selection-based: all selected blocks are duplicated together as one group.",
         "auto resizealign: tap a face; blocks that cross it are cut flush ('outward' trims the part beyond the face).",
-        "wedge: needs the Wedge block from the block menu; orientation can be changed with the buttons.",
+        "wedge: needs the Wedge block in the game; orientation can be changed with the buttons.",
         "Values accept maths: 2*3, 360/17, (4+2)/3, pi.",
     }, "\n\n"), 400)
 
@@ -6249,7 +5488,7 @@ local ok, err = pcall(function()
         elseif ctrl and (k == Enum.KeyCode.Return or k == Enum.KeyCode.KeypadEnter) then
             if RD.isOpen and RD.tab == "duplicate" then RD.create() elseif RD.isOpen and RD.tab == "wedge" then RD.createWedge() end
         elseif not ctrl and k == Enum.KeyCode.R then RD.toggle()
-        elseif not ctrl and k == Enum.KeyCode.B then pcall(function() PAT_BP.toggle() end)
+        elseif not ctrl and k == Enum.KeyCode.X then pcall(function() if requestDeleteSelection then requestDeleteSelection() end end)
         elseif k == Enum.KeyCode.Escape and RD.isOpen then RD.close() end
     end))
 end)
@@ -6894,7 +6133,6 @@ defaultBlocks={
     {Name="Slow Block",Path=safeBlockPath("SpecialBlocks","SeasonalItemsOwned_EffectEvents","Events","SlowBlock","SlowBlock")},
     {Name="Speed Block",Path=safeBlockPath("Blocks","Events","SpeedBlock","SpeedBlock")},
     {Name="Magic Wand",Path=safeBlockPath("SpecialBlocks","SeasonalItemsOwned_MagicWandEvent","Events","MagicWandBlock","MagicWandBlock")},
-    {Name="Acid Block",Path=safeBlockPath("Blocks","Events","AcidBlock","AcidBlock")},
     {Name="Crash Block",Path=safeBlockPath("Blocks","Events","CrashBlock","CrashBlock")},
     {Name="Powered Kill",Path=safeBlockPath("Blocks","Links","PoweredKillBlock","PoweredKillBlock")},
     {Name="Slide Block",Path=safeBlockPath("SpecialBlocks","SeasonalItemsOwned_EffectEvents","Events","SlideBlock","SlideBlock")},
@@ -6973,6 +6211,7 @@ searchBox:GetPropertyChangedSignal("Text"):Connect(function()
 end)
 updateConvertList()
 
+deleteBtn.MouseButton1Click:Connect(function() playUISound(); if requestDeleteSelection then requestDeleteSelection() end end)
 convertBtn.MouseButton1Click:Connect(function() if convertMenu.Visible then closeConvertPanel() else openConvertPanel() end end)
 
 -- =====================================================================
@@ -7427,6 +6666,57 @@ function H.blink(created)
     end)
 end
 
+-- ===== borrado multiple (boton DELETE) =====
+-- NOTA (MODIFICADO): captura cada bloque (ajustes, tamano, enlaces) ANTES de borrarlo y guarda UNA entrada de
+-- historial, asi un solo undo devuelve todo lo borrado.
+function H.deleteMany(insts)
+    if H.delBusy or H.working then showToast("Busy, try again in a moment", colorInactivo); return end
+    H.delBusy = true
+    task.spawn(function()
+        local fns = getFunctions()
+        local df = fns and fns:FindFirstChild("DestroyBlock")
+        if not df then showToast("DestroyBlock remote not found", colorEliminarCard); H.delBusy = false; return end
+        local list, seen = {}, {}
+        for _, o in ipairs(insts) do
+            local c = getBlockInfo(o) or o
+            c = resolve(c)
+            if c and c.Parent and not seen[c] then seen[c] = true; list[#list + 1] = c end
+        end
+        selectedObjects = {}
+        pcall(clearH, true); pcall(updatePanel)
+        H.busy = true
+        local recs = {}
+        for i, c in ipairs(list) do
+            H.own[c] = true
+            local r = capture(c)
+            if r then recs[#recs + 1] = r end
+            if i % 20 == 0 then task.wait() end
+        end
+        local nextI, active = 1, 0
+        local total = #list
+        if total > 30 then showToast("Deleting " .. total .. " blocks...", colorInfo) end
+        local t0 = tick()
+        while (nextI <= total or active > 0) and tick() - t0 < 60 + total * 0.5 do
+            while active < 8 and nextI <= total do
+                local c = list[nextI]; nextI = nextI + 1; active = active + 1
+                task.spawn(function()
+                    destroySafe(df, c)
+                    active = active - 1
+                end)
+            end
+            task.wait(0.03)
+        end
+        task.wait(0.15)
+        local okRecs, gone = {}, 0
+        for _, r in ipairs(recs) do if not r.inst.Parent then okRecs[#okRecs + 1] = r end end
+        for _, c in ipairs(list) do if not c.Parent then gone = gone + 1 end end
+        H.busy = false
+        if #okRecs > 0 then push({ kind = "delete", recs = okRecs }) end
+        showToast("Deleted " .. plural(gone, "block") .. (gone < total and (" (" .. (total - gone) .. " failed)") or ""), colorInfo)
+        H.delBusy = false
+    end)
+end
+
 -- ===== botones arriba a la derecha =====
 local hg = Instance.new("ScreenGui")
 hg.Name = "PAT_HistoryUI"; hg.ResetOnSpawn = false; hg.IgnoreGuiInset = true; hg.DisplayOrder = 2001
@@ -7442,8 +6732,7 @@ local function mkBtn(order, img)
     b.LayoutOrder = order; b.BackgroundColor3 = toolColors.cards; b.BorderSizePixel = 0
     b.Image = "rbxassetid://" .. img; b.ScaleType = Enum.ScaleType.Fit; b.AutoButtonColor = false
     Instance.new("UICorner", b).CornerRadius = UDim.new(0, 12)
-    local st = Instance.new("UIStroke", b); st.Color = colorBordeEspecial; st.Thickness = 2
-    st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    -- NOTA (MODIFICADO): sin borde/capa rosa clara detras; solo el rosa de arriba con el icono.
     return b
 end
 undoBtn = mkBtn(1, iconIds.undo)
@@ -7453,7 +6742,10 @@ local function layoutHist()
     local sz = math.clamp(math.floor(vps.Y * 0.075), 34, 52)
     undoBtn.Size = UDim2.fromOffset(sz, sz); redoBtn.Size = UDim2.fromOffset(sz, sz)
     hrow.Size = UDim2.fromOffset(sz * 2 + 6, sz)
-    hrow.Position = UDim2.new(1, -math.max(8, math.floor(vps.X * 0.01)), 0, math.max(4, math.floor(sz * 0.12)))
+    -- NOTA (MODIFICADO): el hueco original (arriba a la derecha) queda libre para los botones de la partida;
+    -- undo/redo se desplazan a la izquierda un par completo (+ separacion).
+    local margin = math.max(8, math.floor(vps.X * 0.01))
+    hrow.Position = UDim2.new(1, -(margin + sz * 2 + 6 + 6), 0, math.max(4, math.floor(sz * 0.12)))
 end
 layoutHist()
 track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(layoutHist))
@@ -8993,10 +8285,28 @@ createToggle("lock camera while dragging",lockCamOnDrag,function(v) lockCamOnDra
 createToggle("keep blocks opaque while transforming",keepOpaqueWhileTransforming,function(v)
     keepOpaqueWhileTransforming = v
 end)
-createToggle("swap select and blocks buttons",swapSelectBlocksButtons,function(v)
-    swapSelectBlocksButtons = v
-    if applySelectBlocksSwap then applySelectBlocksSwap() end
-end)
+-- NOTA (MODIFICADO): ayuda del boton DELETE (esta en el block editor, junto a convert).
+do
+    local helpCard = Instance.new("Frame", scroll)
+    helpCard.Size = UDim2.new(0.95, 0, 0, 0); helpCard.AutomaticSize = Enum.AutomaticSize.Y
+    helpCard.BackgroundColor3 = colorRow; helpCard.BorderSizePixel = 0
+    Instance.new("UICorner", helpCard).CornerRadius = UDim.new(0, 10)
+    local pad = Instance.new("UIPadding", helpCard)
+    pad.PaddingLeft = UDim.new(0, 12); pad.PaddingRight = UDim.new(0, 12); pad.PaddingTop = UDim.new(0, 8); pad.PaddingBottom = UDim.new(0, 10)
+    local lay = Instance.new("UIListLayout", helpCard); lay.Padding = UDim.new(0, 4)
+    local function line(txt, bold)
+        local l = Instance.new("TextLabel", helpCard)
+        l.Size = UDim2.new(1, 0, 0, 0); l.AutomaticSize = Enum.AutomaticSize.Y; l.BackgroundTransparency = 1
+        l.Text = txt; l.TextWrapped = true; l.TextXAlignment = Enum.TextXAlignment.Left; l.TextYAlignment = Enum.TextYAlignment.Top
+        l.TextColor3 = TEXT_COLOR; l.Font = bold and Enum.Font.GothamBlack or Enum.Font.Gotham
+        l.TextSize = bold and (IS_MOBILE and 15 or 14) or (IS_MOBILE and 12 or 12)
+    end
+    line("delete tool", true)
+    line("What it does: deletes every block you have selected (one block, several, or a whole area picked with box-select).")
+    line("How to use it:\n1. Select the blocks (tap, multi-select or the box-select icon).\n2. Tap the trash icon in the block editor, right before the convert icon.\n3. If you selected 10 or more blocks it asks first: tap delete to confirm or cancel to keep them.\nPC: press X.")
+    line("Undo / redo: the whole deletion is ONE step. Undo (top right) brings every block back with its size, color, material, settings and links; redo deletes them again.")
+    line("Notes: big areas are deleted in parallel and a toast shows how many were removed (and how many failed, if any). Deleting does not touch blocks that are not selected.")
+end
 
 do
     local toolbarCard=Instance.new("Frame",scroll); toolbarCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 110 or 100); toolbarCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",toolbarCard).CornerRadius=UDim.new(0,12)
@@ -9027,9 +8337,9 @@ do
     local tutorialTitle=Instance.new("TextLabel",tutorialCard); tutorialTitle.Size=UDim2.new(1,0,0,24); tutorialTitle.Position=UDim2.new(0,0,0,4); tutorialTitle.BackgroundTransparency=1; tutorialTitle.Text=IS_MOBILE and "touch guide" or "keyboard shortcuts (PC)"; tutorialTitle.TextColor3=TEXT_COLOR; tutorialTitle.Font=Enum.Font.GothamBold; tutorialTitle.TextSize=IS_MOBILE and 15 or 13
     local tutorialText=Instance.new("TextLabel",tutorialCard); tutorialText.Size=UDim2.new(0.9,0,1,-32); tutorialText.Position=UDim2.new(0.05,0,0,30); tutorialText.BackgroundTransparency=1; tutorialText.TextColor3=TEXT_COLOR; tutorialText.Font=Enum.Font.Gotham; tutorialText.TextSize=IS_MOBILE and 13 or 11; tutorialText.TextXAlignment=Enum.TextXAlignment.Left; tutorialText.TextYAlignment=Enum.TextYAlignment.Top; tutorialText.TextWrapped=true
     if IS_MOBILE then
-        tutorialText.Text="• Tap SELECT to pick a block.\n• MOVE / ROTATE / SCALE tools.\n• Drag arrows to move.\n• Drag spheres to resize.\n• Drag arcs to rotate.\n• Tap MIRROR (in scale) to mirror.\n• Tap the ALIGN icon to align multiple blocks.\n• Tap the BOX icon to toggle box-select mode.\n• BLOCKS (first button of the bar): block menu with colors, textures and a live preview before placing.\n• Resize-align icon: REDUPE window (offset / resize / rotation copies, arrays, handles, auto resize-align, wedge). Dock it, drag it or resize it.\n• Player list icon: kick, ban (kicked on every join) and builders."
+        tutorialText.Text="• Tap SELECT to pick a block.\n• MOVE / ROTATE / SCALE tools.\n• Drag arrows to move.\n• Drag spheres to resize.\n• Drag arcs to rotate.\n• Tap MIRROR (in scale) to mirror.\n• Tap the ALIGN icon to align multiple blocks.\n• Tap the BOX icon to toggle box-select mode.\n• DELETE (trash icon in the block editor, next to convert): deletes every selected block (asks first when there are 10 or more). Undo brings them back with settings and links.\n• Resize-align icon: REDUPE window (offset / resize / rotation copies, arrays, handles, auto resize-align, wedge). Dock it, drag it or resize it.\n• Player list icon: kick, ban (kicked on every join) and builders."
     else
-        tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nB       = block menu\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
+        tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nX       = delete selected blocks\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
     end
 
     local guideCard=Instance.new("Frame",scroll); guideCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 260 or 240); guideCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",guideCard).CornerRadius=UDim.new(0,12)
@@ -10203,32 +9513,56 @@ createTool(iconIds.scale,activateScale)
 negatePanelBtn.MouseButton1Click:Connect(function() if negateMenu.Visible then closeNegatePanel() else openNegatePanel() end end)
 createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettingsPanel() else openSettingsPanel() end end)
 
+
+-- NOTA (MODIFICADO): boton DELETE: borra todos los bloques seleccionados; con muchos bloques pregunta primero.
+DELETE_CONFIRM_MIN = 10
+local deleteDialog = nil
+function requestDeleteSelection()
+    if deleteDialog and deleteDialog.Parent then return end
+    pruneSelection()
+    local list = {}
+    local seen = {}
+    for _, o in ipairs(selectedObjects) do
+        local c = getBlockInfo(o) or o
+        if c and c.Parent and not seen[c] then seen[c] = true; list[#list + 1] = c end
+    end
+    if #list == 0 then showToast("Select the blocks you want to delete", colorInactivo); return end
+    if #list < DELETE_CONFIRM_MIN then PAT_Hist.deleteMany(list); return end
+    local f = Instance.new("Frame", ModalUI)
+    deleteDialog = f
+    f.Name = "PAT_DeleteConfirm"; f.AnchorPoint = Vector2.new(0.5, 0.5); f.Position = UDim2.new(0.5, 0, 0.45, 0)
+    f.Size = UDim2.fromOffset(290, 132); f.BackgroundColor3 = toolColors.inner; f.BorderSizePixel = 0; f.ZIndex = 50; f.Active = true
+    Instance.new("UICorner", f).CornerRadius = UDim.new(0, 14)
+    local st = Instance.new("UIStroke", f); st.Color = colorBordeEspecial; st.Thickness = 3; st.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    local t = Instance.new("TextLabel", f)
+    t.BackgroundTransparency = 1; t.Size = UDim2.new(1, -20, 0, 52); t.Position = UDim2.fromOffset(10, 8); t.ZIndex = 51
+    t.Font = Enum.Font.GothamBlack; t.TextSize = 16; t.TextColor3 = TEXT_COLOR; t.TextWrapped = true
+    t.Text = "Delete " .. #list .. " blocks?\nUndo can bring them back."
+    local function mk(txt, x, col, cb)
+        local b = Instance.new("TextButton", f)
+        b.Size = UDim2.new(0.5, -16, 0, 40); b.Position = UDim2.new(x, x == 0 and 10 or 6, 1, -52)
+        b.BackgroundColor3 = col; b.BorderSizePixel = 0; b.AutoButtonColor = true; b.ZIndex = 51
+        b.Font = Enum.Font.GothamBlack; b.TextSize = 15; b.TextColor3 = TEXT_COLOR; b.Text = txt
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+        b.MouseButton1Click:Connect(function() playUISound(); cb() end)
+    end
+    mk("cancel", 0, toolColors.cards, function() f:Destroy(); deleteDialog = nil end)
+    mk("delete", 0.5, colorEliminarCard, function()
+        f:Destroy(); deleteDialog = nil
+        PAT_Hist.deleteMany(list)
+    end)
+end
+
 toolbarButtonOrder = nil
 function applySelectBlocksSwap()
-    if not toolbarButtonOrder or not selectToolBtn or not blocksToolBtn then return end
-    local ordered = {}
-    for i, button in ipairs(toolbarButtonOrder) do ordered[i] = button end
-    if swapSelectBlocksButtons then
-        local selectIndex, blocksIndex
-        for i, button in ipairs(ordered) do
-            if button == selectToolBtn then selectIndex = i end
-            if button == blocksToolBtn then blocksIndex = i end
-        end
-        if selectIndex and blocksIndex then
-            ordered[selectIndex], ordered[blocksIndex] = ordered[blocksIndex], ordered[selectIndex]
-        end
-    end
-    for i, button in ipairs(ordered) do
+    -- NOTA (MODIFICADO): ya no hay intercambio select/blocks; solo se fija el orden de la barra principal.
+    if not toolbarButtonOrder then return end
+    for i, button in ipairs(toolbarButtonOrder) do
         if button and button.Parent == toolBar then button.LayoutOrder = i end
     end
 end
 
-do
-    blocksToolBtn = createTool("0", function() playUISound(); PAT_BP.toggle() end)
-    blocksToolBtn.Name = "PAT_BlocksBtn"; blocksToolBtn.Image = "rbxassetid://" .. iconIds.blocks; blocksToolBtn.LayoutOrder = -10
-    blocksToolBtn.ImageTransparency = 0; blocksToolBtn.ScaleType = Enum.ScaleType.Fit
-    layout.SortOrder = Enum.SortOrder.LayoutOrder
-end
+do layout.SortOrder = Enum.SortOrder.LayoutOrder end
 
 boxSelectEditorBtn.MouseButton1Click:Connect(function()
     local on = not boxSelectModeEnabled
@@ -10270,7 +9604,7 @@ do
     local modes={"select","move",nil,"rotate","scale",nil}
     local i=0
     for _,ch in ipairs(toolBar:GetChildren()) do
-        if ch:IsA("ImageButton") and ch.Name~="PAT_BlocksBtn" then
+        if ch:IsA("ImageButton") and ch.Name~="PAT_DeleteBtn" then
             i=i+1; toolBtnList[#toolBtnList+1]=ch
             if modes[i] then ch:SetAttribute("PAT_Mode",modes[i]) end
         end
