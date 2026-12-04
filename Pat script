@@ -1678,9 +1678,12 @@ do
             local hovered = (not drag) and (self._hoverCount[an] or 0) > 0
             local vis = self._shown and not hidden
             local tr = (active or hovered) and 0 or 0.15
+            -- NOTA (MODIFICADO): solo mientras se arrastra el aro activo, su color sube un poco de brillo (sutil)
+            local col = active and COLORS[an]:Lerp(Color3.new(1, 1, 1), 0.16) or COLORS[an]
             for _, seg in ipairs(ring.segs) do
                 seg.Visible = vis
                 seg.Transparency = tr
+                seg.Color3 = col
             end
             for _, hit in ipairs(ring.hits) do hit.Visible = self._shown and not drag end
         end
@@ -1961,7 +1964,7 @@ do
                 seg.Parent = self._Instance
                 local hit = Instance.new("SphereHandleAdornment")
                 hit.Adornee = anchor; hit.AlwaysOnTop = true; hit.ZIndex = 6
-                hit.Color3 = COLORS[an]; hit.Transparency = 0.99; hit.Visible = false   -- casi invisible, pero detecta el toque
+                hit.Color3 = COLORS[an]; hit.Transparency = 1; hit.Visible = false   -- NOTA (MODIFICADO): totalmente invisible (Transparency = 1), sigue detectando el toque
                 hit.Parent = self._Instance
                 hook(seg, an); hook(hit, an)
                 ring.segs[i], ring.hits[i] = seg, hit
@@ -3306,28 +3309,72 @@ do
         end
         return false
     end
+    -- NOTA (MODIFICADO): elimina prefabs DUPLICADOS (mismo contenido de bloques) y borra sus archivos sobrantes
+    -- (NOMBRE_2.json, _3...). Causa original: el archivo combinado se guardaba antes de asignar fileName, asi que al
+    -- volver a leer la carpeta cada prefab propio se importaba otra vez como "externo".
+    local function dedupeList()
+        local groups, order, removed = {}, {}, false
+        for _, q in ipairs(PF.list) do
+            local okS, sig = pcall(function() return HttpS:JSONEncode(q.blocks) end)
+            sig = okS and sig or tostring(q)
+            if not groups[sig] then groups[sig] = {}; order[#order + 1] = sig end
+            table.insert(groups[sig], q)
+        end
+        if #order == #PF.list then return false end
+        local keepSet = {}
+        for _, sig in ipairs(order) do
+            local g = groups[sig]
+            local keep = g[1]
+            for _, q in ipairs(g) do if not q.imported then keep = q; break end end
+            local canon = keep.fileName
+            for _, q in ipairs(g) do
+                if q.fileName and (not canon or #q.fileName < #canon) then canon = q.fileName end
+            end
+            for _, q in ipairs(g) do
+                if q ~= keep then
+                    if q.fileName and q.fileName ~= canon then removeFile(q) end
+                    removed = true
+                end
+            end
+            if keep.fileName and keep.fileName ~= canon then removeFile(keep) end
+            keep.fileName = canon
+            if canon then keep.fileBase = nil end
+            keepSet[keep] = true
+        end
+        local nl = {}
+        for _, q in ipairs(PF.list) do if keepSet[q] then nl[#nl + 1] = q end end
+        for i = #PF.list, 1, -1 do table.remove(PF.list, i) end   -- se modifica en sitio
+        for _, q in ipairs(nl) do PF.list[#PF.list + 1] = q end
+        return removed
+    end
     local function saveFile()
-        local ok = pcall(function()
-            if not writefile then error("no writefile") end
-            writefile(PF.file, HttpS:JSONEncode({ v = 1, prefabs = PF.list }))
-        end)
-        if not ok then showToast("Could not write the prefab file (kept in memory only)", colorEliminarCard) end
+        pcall(dedupeList)
+        -- NOTA (MODIFICADO): primero se exporta cada .json (asigna fileName) y DESPUES se escribe el archivo combinado
         local fails = 0
         for _, p in ipairs(PF.list) do
             local okE, res = pcall(exportOne, p)
             if not (okE and res) then fails = fails + 1 end
         end
+        local ok = pcall(function()
+            if not writefile then error("no writefile") end
+            writefile(PF.file, HttpS:JSONEncode({ v = 1, prefabs = PF.list }))
+        end)
+        if not ok then showToast("Could not write the prefab file (kept in memory only)", colorEliminarCard) end
         if fails > 0 then showToast("Could not write " .. fails .. " prefab .json file(s) to the workspace", colorEliminarCard) end
     end
     function PF.rescan()
         local n = importExternalJsonFiles()
-        if n > 0 then saveFile() end
+        local d = false
+        pcall(function() d = dedupeList() end)
+        if n > 0 or d then saveFile() end
         return n
     end
     -- primera pasada: asegura que los prefabs ya guardados tengan su propio archivo .json
     loadFile()
     local importedCount = importExternalJsonFiles()
-    if importedCount > 0 then
+    local dupRemoved = false
+    pcall(function() dupRemoved = dedupeList() end)   -- NOTA (MODIFICADO): limpia duplicados al leer
+    if importedCount > 0 or dupRemoved then
         local okSave = pcall(function()
             if writefile then
                 writefile(PF.file, HttpS:JSONEncode({ v = 1, prefabs = PF.list }))
@@ -3895,6 +3942,9 @@ do
             showToast("This prefab has no valid blocks", colorEliminarCard)
             return
         end
+        -- NOTA (MODIFICADO): el pivote del modelo se fija a ejes del mundo ANTES de medir los limites; sin esto la caja
+        -- heredaba la orientacion de la primera pieza y el fantasma salia girado respecto a la miniatura.
+        pcall(function() ghost.WorldPivot = CFrame.new() end)
         local bcf, bsz = ghost:GetBoundingBox()
         local bounds = Instance.new("Part")
         bounds.Name = "PAT_GhostBounds"; bounds.Size = bsz; bounds.CFrame = bcf; bounds.Transparency = 1
@@ -3916,7 +3966,7 @@ do
 
         ghost.Parent = workspace
         ghost.PrimaryPart = bounds
-        ghost:PivotTo(CFrame.new(pt) * CFrame.new(off))
+        ghost:PivotTo(CFrame.new(pt) * bcf)   -- NOTA (MODIFICADO): conserva la orientacion original
         pcall(clearH, true)
 
         local function killGhost() PAT_Ghost.detach(); pcall(function() ghost:Destroy() end) end
@@ -3924,7 +3974,7 @@ do
         -- con las herramientas normales. El preview fantasma antiguo queda tras el ajuste "preview before placing".
         local previewFirst = PAT_Set.data["t:place without preview"] ~= true
         local function confirmPlace()
-            local base = ghost:GetPivot() * CFrame.new(-off)
+            local base = ghost:GetPivot() * bcf:Inverse()   -- NOTA (MODIFICADO)
             local cfs = {}
             for e, c in pairs(gmap) do
                 local okc, cf = pcall(function()
@@ -9982,12 +10032,888 @@ track(Services.UserInput.InputChanged:Connect(function(input)
         placeTipAt(posTip, input.Position)
         posTip.Visible = true
         sizeTip.Visible = false; rotTip.Visible = false
-    elseif currentMode == "rotate" and useAdvancedRotate and currentAxis then
-        rotTip.Text = string.format("%s: %d°", currentAxis, math.deg(currentAngle))
-        placeTipAt(rotTip, input.Position)
-        rotTip.Visible = true
-        sizeTip.Visible = false; posTip.Visible = false
+    -- NOTA (MODIFICADO): se quita el tooltip viejo de rotación; solo queda el cuadro negro nuevo (PAT_RotateReadout)
+    elseif currentMode == "rotate" then
+        hideAllTips()
     else
         hideAllTips()
     end
 end))
+
+-- ============================================================================================
+-- NOTA (MODIFICADO): Audio Library Finder integrado (antes era un script aparte).
+-- Panel izquierdo = vista previa del ID pegado en "Sound ID"; panel derecho = buscador de audios.
+-- Se oculta cuando el juego muestra el menu de canciones predeterminadas.
+-- ============================================================================================
+do
+local okAudio, errAudio = pcall(function()
+local HttpService = game:GetService("HttpService")
+local CoreGui = game:GetService("CoreGui")
+local RunService = game:GetService("RunService")
+local GuiService = game:GetService("GuiService")
+local MarketplaceService = game:GetService("MarketplaceService")
+local Gui
+-- ==========================================
+-- CONFIG / COLORES
+-- ==========================================
+local PlayerGui = lp:WaitForChild("PlayerGui")
+local COLOR_BG = Color3.fromRGB(255, 145, 145)
+local COLOR_DARK = Color3.fromRGB(224, 118, 118)
+local COLOR_ROW = Color3.fromRGB(244, 112, 108)
+local COLOR_SELECTED = Color3.fromRGB(190, 92, 90)
+local COLOR_INPUT = Color3.fromRGB(205, 108, 108)
+local COLOR_HINT = Color3.fromRGB(238, 170, 168)
+local COLOR_TEXT = Color3.fromRGB(35, 15, 15)
+local COLOR_LIGHT = Color3.fromRGB(232, 232, 232)
+
+local BASE_W, BASE_H = 280, 330 -- tamaño base de cada panel lateral (se escala con UIScale)
+local GAP = 12
+local PER_PAGE = 15
+
+-- Valor que se manda al endpoint para cada filtro (si el endpoint lo ignora, simplemente no filtra)
+local FILTER_VALUES = { SFX = "SoundEffect", Music = "Music" }
+
+-- ==========================================
+-- FUNCIONES DE APOYO
+-- ==========================================
+local function GetSafeGuiParent()
+	if gethui then
+		local ok, res = pcall(gethui)
+		if ok and res then return res end
+	end
+	local ok, res = pcall(function() return CoreGui end)
+	if ok and res then return res end
+	return PlayerGui
+end
+
+local function HttpRequest(url)
+	local reqFunc = (syn and syn.request) or (http and http.request) or http_request or (fluxus and fluxus.request) or request
+	if reqFunc then
+		local ok, res = pcall(function()
+			return reqFunc({
+				Url = url,
+				Method = "GET",
+				Headers = { ["Accept"] = "application/json", ["User-Agent"] = "Mozilla/5.0" }
+			})
+		end)
+		if ok and res and res.Body and #res.Body > 0 then return res.Body end
+	end
+	local ok, res = pcall(function() return game:HttpGet(url) end)
+	if ok and res and #res > 0 then return res end
+	return nil
+end
+
+local function New(class, props, parent)
+	local o = Instance.new(class)
+	for k, v in pairs(props) do o[k] = v end
+	o.Parent = parent
+	return o
+end
+
+local function Round(o, r)
+	New("UICorner", { CornerRadius = UDim.new(0, r) }, o)
+end
+
+local function FmtTime(sec)
+	sec = math.max(0, math.floor(tonumber(sec) or 0))
+	return string.format("%d:%02d", sec // 60, sec % 60)
+end
+
+-- ==========================================
+-- INTERFAZ
+-- ==========================================
+Gui = New("ScreenGui", {
+	Name = "AudioLibraryFinder",
+	ResetOnSpawn = false,
+	IgnoreGuiInset = true,
+	DisplayOrder = 999,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+}, GetSafeGuiParent())
+pcall(trackInst, Gui)   -- NOTA (MODIFICADO): se limpia junto con el resto del script
+
+-- ---------- PANEL IZQUIERDO (PREVIEW) ----------
+local LeftRoot = New("Frame", {
+	Name = "PreviewPanel",
+	Size = UDim2.fromOffset(BASE_W, BASE_H),
+	AnchorPoint = Vector2.new(1, 0.5),
+	BackgroundColor3 = COLOR_BG,
+	BorderSizePixel = 0,
+	Active = true,
+	Visible = false,
+}, Gui)
+Round(LeftRoot, 14)
+local LeftScale = New("UIScale", {}, LeftRoot)
+
+local PvTitle = New("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 44),
+	Position = UDim2.new(0, 12, 0, 8),
+	BackgroundTransparency = 1,
+	Text = "Audio Not Found",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.Gotham,
+	TextScaled = true,
+	TextWrapped = true,
+}, LeftRoot)
+New("UITextSizeConstraint", { MaxTextSize = 24, MinTextSize = 11 }, PvTitle)
+
+local PvSpeaker = New("ImageLabel", {
+	Size = UDim2.fromOffset(110, 110),
+	Position = UDim2.new(0.5, -66, 0, 66),
+	BackgroundTransparency = 1,
+	Image = "rbxassetid://6034308946",
+	ImageColor3 = COLOR_LIGHT,
+}, LeftRoot)
+
+local PvX = New("Frame", {
+	Size = UDim2.fromOffset(40, 40),
+	Position = UDim2.new(0.5, 30, 0, 100),
+	BackgroundTransparency = 1,
+}, LeftRoot)
+for _, rot in ipairs({ 45, -45 }) do
+	local bar = New("Frame", {
+		Size = UDim2.fromOffset(9, 44),
+		Position = UDim2.fromScale(0.5, 0.5),
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Rotation = rot,
+		BackgroundColor3 = COLOR_LIGHT,
+		BorderSizePixel = 0,
+	}, PvX)
+	Round(bar, 4)
+end
+
+local PvTrack = New("Frame", {
+	Size = UDim2.new(1, -24, 0, 7),
+	Position = UDim2.new(0, 12, 0, 204),
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
+	BorderSizePixel = 0,
+}, LeftRoot)
+Round(PvTrack, 4)
+local PvFill = New("Frame", {
+	Size = UDim2.new(0, 0, 1, 0),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BorderSizePixel = 0,
+}, PvTrack)
+Round(PvFill, 4)
+
+local PvPlay = New("TextButton", {
+	Size = UDim2.fromOffset(60, 40),
+	Position = UDim2.new(0.5, -30, 0, 220),
+	BackgroundTransparency = 1,
+	Text = "▶",
+	TextColor3 = COLOR_LIGHT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 26,
+}, LeftRoot)
+
+local PvTime = New("TextLabel", {
+	Size = UDim2.new(1, -24, 0, 44),
+	Position = UDim2.new(0, 12, 1, -56),
+	BackgroundTransparency = 1,
+	Text = "N/A",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.Gotham,
+	TextSize = 26,
+}, LeftRoot)
+
+local PreviewSound = New("Sound", { Volume = 1, Looped = false }, Gui)
+
+-- ---------- PANEL DERECHO (BUSCADOR) ----------
+local RightRoot = New("Frame", {
+	Name = "SearchPanel",
+	Size = UDim2.fromOffset(BASE_W, BASE_H),
+	AnchorPoint = Vector2.new(0, 0.5),
+	BackgroundTransparency = 1,
+	Visible = false,
+}, Gui)
+local RightScale = New("UIScale", {}, RightRoot)
+
+local RightPanel = New("Frame", {
+	Size = UDim2.fromScale(1, 1),
+	BackgroundColor3 = COLOR_BG,
+	BorderSizePixel = 0,
+	Active = true,
+}, RightRoot)
+Round(RightPanel, 14)
+
+local PageLabel = New("TextLabel", {
+	Size = UDim2.new(0, 120, 0, 22),
+	Position = UDim2.new(0, 12, 0, 6),
+	BackgroundTransparency = 1,
+	Text = "Page 1",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.Gotham,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, RightPanel)
+
+local PrevBtn = New("TextButton", {
+	Size = UDim2.fromOffset(26, 22),
+	Position = UDim2.new(1, -66, 0, 6),
+	BackgroundColor3 = COLOR_ROW,
+	BorderSizePixel = 0,
+	Text = "<",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+}, RightPanel)
+Round(PrevBtn, 6)
+
+local NextBtn = New("TextButton", {
+	Size = UDim2.fromOffset(26, 22),
+	Position = UDim2.new(1, -36, 0, 6),
+	BackgroundColor3 = COLOR_ROW,
+	BorderSizePixel = 0,
+	Text = ">",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+}, RightPanel)
+Round(NextBtn, 6)
+
+local ListFrame = New("ScrollingFrame", {
+	Size = UDim2.new(1, -16, 1, -90),
+	Position = UDim2.new(0, 8, 0, 32),
+	BackgroundColor3 = COLOR_DARK,
+	BorderSizePixel = 0,
+	ScrollBarThickness = 3,
+	ScrollBarImageColor3 = COLOR_BG,
+	CanvasSize = UDim2.new(0, 0, 0, 0),
+	AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, RightPanel)
+Round(ListFrame, 10)
+New("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, ListFrame)
+New("UIPadding", {
+	PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6),
+	PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 10),
+}, ListFrame)
+
+local SearchBox = New("TextBox", {
+	Size = UDim2.new(0.66, 0, 0, 34),
+	Position = UDim2.new(0.5, 0, 1, -10),
+	AnchorPoint = Vector2.new(0.5, 1),
+	BackgroundColor3 = COLOR_INPUT,
+	BorderSizePixel = 0,
+	PlaceholderText = "search for audio",
+	PlaceholderColor3 = COLOR_HINT,
+	Text = "",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.Gotham,
+	TextSize = 15,
+	ClearTextOnFocus = false,
+}, RightPanel)
+Round(SearchBox, 8)
+
+-- Filtro (debajo del panel derecho)
+local FilterBar = New("Frame", {
+	Size = UDim2.new(1, 0, 0, 90),
+	Position = UDim2.new(0, 0, 1, 8),
+	BackgroundTransparency = 1,
+}, RightRoot)
+
+New("TextLabel", {
+	Size = UDim2.fromOffset(112, 36),
+	Position = UDim2.fromOffset(2, 0),
+	BackgroundTransparency = 1,
+	Text = "Search Filter",
+	TextColor3 = COLOR_TEXT,
+	Font = Enum.Font.GothamBold,
+	TextSize = 14,
+	TextXAlignment = Enum.TextXAlignment.Left,
+}, FilterBar)
+
+local ChevronBtn = New("TextButton", {
+	Size = UDim2.fromOffset(38, 38),
+	Position = UDim2.fromOffset(118, 0),
+	BackgroundColor3 = COLOR_ROW,
+	BorderSizePixel = 0,
+	Text = "^",
+	TextColor3 = Color3.fromRGB(255, 255, 255),
+	Font = Enum.Font.GothamBold,
+	TextSize = 20,
+}, FilterBar)
+Round(ChevronBtn, 8)
+
+local Dropdown = New("Frame", {
+	Size = UDim2.new(1, -164, 0, 78),
+	Position = UDim2.fromOffset(164, 0),
+	BackgroundColor3 = COLOR_BG,
+	BorderSizePixel = 0,
+	Active = true,
+}, FilterBar)
+Round(Dropdown, 10)
+
+local FilterButtons = {}
+local CurrentFilter = "Music"
+local function MakeFilterBtn(name, y)
+	local b = New("TextButton", {
+		Size = UDim2.new(1, -12, 0, 32),
+		Position = UDim2.new(0, 6, 0, y),
+		BackgroundColor3 = COLOR_ROW,
+		BorderSizePixel = 0,
+		Text = name,
+		TextColor3 = COLOR_TEXT,
+		Font = Enum.Font.Gotham,
+		TextSize = 18,
+	}, Dropdown)
+	Round(b, 6)
+	FilterButtons[name] = b
+end
+MakeFilterBtn("SFX", 5)
+MakeFilterBtn("Music", 41)
+
+local function RefreshFilterButtons()
+	for name, b in pairs(FilterButtons) do
+		b.BackgroundColor3 = (name == CurrentFilter) and COLOR_SELECTED or COLOR_ROW
+	end
+end
+RefreshFilterButtons()
+
+-- ==========================================
+-- ESTADO
+-- ==========================================
+local Active = nil -- { Root = Frame, TextBox = TextBox, Gui = ScreenGui }
+local Known = setmetatable({}, { __mode = "k" }) -- Root -> TextBox
+local Rows = {}
+local Displayed = {}
+local SelectedId = nil
+
+local CurrentPage = 1
+local CurrentQuery = ""
+local CursorHistory = { [1] = "" }
+local NextCursor = ""
+local IsFetching = false
+local HasLoadedOnce = false
+local SearchGen = 0
+local PreviewGen = 0
+
+local FallbackAudios = {
+	{ Name = "Classic Roblox Sword", Id = 12222222 },
+	{ Name = "Oof Sound", Id = 9065260554 },
+	{ Name = "Boom Sound Effect", Id = 131961136 },
+	{ Name = "Laser Sound", Id = 130785405 },
+	{ Name = "Explosion Boom", Id = 142070127 },
+	{ Name = "Bell Ding", Id = 138081500 },
+	{ Name = "Jump Sound", Id = 145487017 },
+	{ Name = "Click Pop", Id = 6895079853 },
+	{ Name = "Error Buzz", Id = 138080926 },
+	{ Name = "Victory Fanfare", Id = 12222208 },
+	{ Name = "Retro Synth Loop", Id = 1843529634 },
+	{ Name = "Suspense Drone", Id = 1846078074 },
+}
+
+-- ==========================================
+-- PREVIEW (PANEL IZQUIERDO)
+-- ==========================================
+local PreviewHasAudio = false
+local LoadedId = nil
+
+local function SetPreviewIdle()
+	PreviewGen += 1
+	PreviewSound:Stop()
+	PreviewHasAudio = false
+	LoadedId = nil
+	PvTitle.Text = "Audio Not Found"
+	PvX.Visible = true
+	PvTime.Text = "N/A"
+	PvPlay.Text = "▶"
+	PvFill.Size = UDim2.new(0, 0, 1, 0)
+end
+
+local function LoadPreview(name, id)
+	PreviewGen += 1
+	local gen = PreviewGen
+	LoadedId = tostring(id)
+	PreviewSound:Stop()
+	PreviewHasAudio = false
+	PreviewSound.SoundId = "rbxassetid://" .. tostring(id)
+	PvTitle.Text = tostring(name)
+	PvX.Visible = false
+	PvTime.Text = "..."
+	PvPlay.Text = "▶"
+	PvFill.Size = UDim2.new(0, 0, 1, 0)
+
+	task.spawn(function()
+		local t0 = os.clock()
+		while not PreviewSound.IsLoaded and os.clock() - t0 < 7 do task.wait(0.1) end
+		if gen ~= PreviewGen then return end
+		if PreviewSound.IsLoaded and PreviewSound.TimeLength > 0 then
+			PreviewHasAudio = true
+			PvTime.Text = FmtTime(PreviewSound.TimeLength)
+		else
+			PvTitle.Text = "Audio Not Found"
+			PvX.Visible = true
+			PvTime.Text = "N/A"
+		end
+	end)
+end
+
+PvPlay.MouseButton1Click:Connect(function()
+	if not PreviewHasAudio then return end
+	if PreviewSound.IsPlaying then
+		PreviewSound:Pause()
+		PvPlay.Text = "▶"
+	else
+		PreviewSound:Resume()
+		if not PreviewSound.IsPlaying then PreviewSound:Play() end
+		PvPlay.Text = "⏸"
+	end
+end)
+
+PreviewSound.Ended:Connect(function()
+	PvPlay.Text = "▶"
+	PvFill.Size = UDim2.new(0, 0, 1, 0)
+	if PreviewHasAudio then PvTime.Text = FmtTime(PreviewSound.TimeLength) end
+end)
+
+-- ==========================================
+-- APLICAR ID AL PANEL DEL JUEGO
+-- ==========================================
+local function ApplyId(id)
+	local tb = Active and Active.TextBox
+	if not (tb and tb.Parent) then return end
+	pcall(function() tb:CaptureFocus() end)
+	tb.Text = tostring(id)
+	pcall(function() tb:ReleaseFocus(true) end)
+end
+
+-- ==========================================
+-- LISTA DE AUDIOS
+-- ==========================================
+local function RefreshRow(i)
+	local row, item = Rows[i], Displayed[i]
+	if not (row and item) then return end
+	row.Name.Text = item.Name or "Loading name..."
+	row.Dur.Text = item.Duration and FmtTime(item.Duration) or ""
+	row.Btn.BackgroundColor3 = (SelectedId == tostring(item.Id)) and COLOR_SELECTED or COLOR_ROW
+end
+
+local function RefreshAll()
+	for i = 1, #Displayed do RefreshRow(i) end
+end
+
+local function GetRow(i)
+	if Rows[i] then return Rows[i] end
+	local btn = New("TextButton", {
+		Size = UDim2.new(1, 0, 0, 52),
+		BackgroundColor3 = COLOR_ROW,
+		BorderSizePixel = 0,
+		AutoButtonColor = true,
+		Text = "",
+		LayoutOrder = i,
+	}, ListFrame)
+	Round(btn, 8)
+	local nameLbl = New("TextLabel", {
+		Size = UDim2.new(1, -64, 1, -8),
+		Position = UDim2.new(0, 10, 0, 4),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = COLOR_TEXT,
+		Font = Enum.Font.Gotham,
+		TextSize = 14,
+		TextWrapped = true,
+		TextXAlignment = Enum.TextXAlignment.Left,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	}, btn)
+	local durLbl = New("TextLabel", {
+		Size = UDim2.new(0, 46, 1, 0),
+		Position = UDim2.new(1, -52, 0, 0),
+		BackgroundTransparency = 1,
+		Text = "",
+		TextColor3 = Color3.fromRGB(255, 255, 255),
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+		TextXAlignment = Enum.TextXAlignment.Right,
+	}, btn)
+
+	btn.MouseButton1Click:Connect(function()
+		local item = Displayed[i]
+		if not item then return end
+		SelectedId = tostring(item.Id)
+		RefreshAll()
+		LoadPreview(item.Name or item.Id, item.Id)
+		ApplyId(item.Id)
+	end)
+
+	Rows[i] = { Btn = btn, Name = nameLbl, Dur = durLbl }
+	return Rows[i]
+end
+
+local function PopulateList(items)
+	Displayed = items
+	for i = 1, #items do
+		local row = GetRow(i)
+		row.Btn.Visible = true
+		RefreshRow(i)
+	end
+	for i = #items + 1, #Rows do Rows[i].Btn.Visible = false end
+	ListFrame.CanvasPosition = Vector2.new(0, 0)
+end
+
+local function FilterFallback(query)
+	local q = string.lower(query or "")
+	local out = {}
+	for _, item in ipairs(FallbackAudios) do
+		if q == "" or string.find(string.lower(item.Name), q, 1, true) or string.find(tostring(item.Id), q, 1, true) then
+			out[#out + 1] = { Name = item.Name, Id = item.Id }
+		end
+	end
+	return out
+end
+
+-- Resuelve nombres (y duración) de los items. 1) petición por lote  2) GetProductInfo por cada id faltante
+local function ResolveNames(items)
+	local ids = {}
+	for _, it in ipairs(items) do
+		if not it.Name or not it.Duration then ids[#ids + 1] = tostring(it.Id) end
+	end
+
+	if #ids > 0 then
+		local raw = HttpRequest("https://apis.roblox.com/toolbox-service/v1/items/details?assetIds=" .. table.concat(ids, ","))
+		if Displayed ~= items then return end
+		if raw then
+			local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+			if ok and type(decoded) == "table" and type(decoded.data) == "table" then
+				local map = {}
+				for _, entry in ipairs(decoded.data) do
+					local a = entry.asset or entry
+					local aid = a.id or a.assetId
+					if aid then
+						local ad = a.audioDetails or {}
+						map[tostring(aid)] = {
+							Name = a.name or ad.name,
+							Duration = ad.durationSeconds or ad.duration,
+						}
+					end
+				end
+				for _, it in ipairs(items) do
+					local m = map[tostring(it.Id)]
+					if m then
+						if (not it.Name) and type(m.Name) == "string" and m.Name ~= "" then it.Name = m.Name end
+						if (not it.Duration) and tonumber(m.Duration) then it.Duration = tonumber(m.Duration) end
+					end
+				end
+				RefreshAll()
+			end
+		end
+	end
+
+	for _, it in ipairs(items) do
+		if not it.Name then
+			task.spawn(function()
+				local ok, info = pcall(function()
+					return MarketplaceService:GetProductInfo(tonumber(it.Id))
+				end)
+				if Displayed ~= items then return end
+				if ok and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" then
+					it.Name = info.Name
+				else
+					it.Name = "ID " .. tostring(it.Id)
+				end
+				RefreshAll()
+			end)
+		end
+	end
+end
+
+local function FetchAudios(query, cursor, force)
+	if IsFetching and not force then return end
+	SearchGen += 1
+	local myGen = SearchGen
+	IsFetching = true
+	HasLoadedOnce = true
+	PageLabel.Text = "Loading..."
+
+	task.spawn(function()
+		local encodedQuery = HttpService:UrlEncode(query or "")
+		local items = {}
+
+		local base = "https://apis.roblox.com/toolbox-service/v1/marketplace/3?limit=" .. PER_PAGE .. "&keyword=" .. encodedQuery
+		if cursor and tostring(cursor) ~= "" and tonumber(cursor) == nil then
+			base = base .. "&cursor=" .. HttpService:UrlEncode(tostring(cursor))
+		end
+		local filterValue = FILTER_VALUES[CurrentFilter]
+		local urls = { base .. "&audioSubtype=" .. tostring(filterValue), base }
+
+		for _, url in ipairs(urls) do
+			local raw = HttpRequest(url)
+			if myGen ~= SearchGen then return end
+			if raw then
+				local ok, decoded = pcall(function() return HttpService:JSONDecode(raw) end)
+				if ok and type(decoded) == "table" and type(decoded.data) == "table" then
+					NextCursor = decoded.nextPageCursor or ""
+					for _, entry in ipairs(decoded.data) do
+						local assetId = entry.id or entry.assetId
+						local assetName = entry.name
+							or (entry.audioDetails and entry.audioDetails.name)
+							or (entry.asset and entry.asset.name)
+						if assetId then
+							if type(assetName) ~= "string" or assetName == "" then assetName = nil end
+							items[#items + 1] = { Name = assetName, Id = assetId }
+						end
+					end
+				end
+			end
+			if #items > 0 then break end
+		end
+
+		if #items == 0 then
+			local pageNum = tonumber(cursor) or CurrentPage or 1
+			local catalogUrl = "https://search.roblox.com/catalog/json?CatalogContext=2&Category=9&Keyword=" .. encodedQuery
+				.. "&ResultsPerPage=" .. PER_PAGE .. "&PageNumber=" .. tostring(pageNum)
+			local rawCatalog = HttpRequest(catalogUrl)
+			if myGen ~= SearchGen then return end
+			if rawCatalog then
+				local ok2, decoded2 = pcall(function() return HttpService:JSONDecode(rawCatalog) end)
+				if ok2 and type(decoded2) == "table" then
+					for _, entry in ipairs(decoded2) do
+						local assetId = entry.AssetId or entry.id
+						local assetName = entry.Name or entry.name
+						if assetId then
+							if type(assetName) ~= "string" or assetName == "" then assetName = nil end
+							items[#items + 1] = { Name = assetName, Id = assetId }
+						end
+					end
+				end
+			end
+		end
+
+		if #items == 0 then items = FilterFallback(query) end
+		if myGen ~= SearchGen then return end
+
+		IsFetching = false
+		PopulateList(items)
+		PageLabel.Text = "Page " .. tostring(CurrentPage)
+		ResolveNames(items)
+	end)
+end
+
+local function NewSearch()
+	CurrentQuery = SearchBox.Text
+	CurrentPage = 1
+	CursorHistory = { [1] = "" }
+	NextCursor = ""
+	FetchAudios(CurrentQuery, 1, true)
+end
+
+SearchBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then NewSearch() end
+end)
+
+NextBtn.MouseButton1Click:Connect(function()
+	if IsFetching then return end
+	CurrentPage += 1
+	if NextCursor ~= "" then
+		CursorHistory[CurrentPage] = NextCursor
+		FetchAudios(CurrentQuery, NextCursor, false)
+	else
+		FetchAudios(CurrentQuery, CurrentPage, false)
+	end
+end)
+
+PrevBtn.MouseButton1Click:Connect(function()
+	if IsFetching or CurrentPage <= 1 then return end
+	CurrentPage -= 1
+	FetchAudios(CurrentQuery, CursorHistory[CurrentPage] or CurrentPage, false)
+end)
+
+ChevronBtn.MouseButton1Click:Connect(function()
+	Dropdown.Visible = not Dropdown.Visible
+	ChevronBtn.Text = Dropdown.Visible and "^" or "v"
+end)
+
+for name, b in pairs(FilterButtons) do
+	b.MouseButton1Click:Connect(function()
+		if CurrentFilter == name then return end
+		CurrentFilter = name
+		RefreshFilterButtons()
+		NewSearch()
+	end)
+end
+
+-- ==========================================
+-- DETECCIÓN DE PANELES DEL JUEGO (SIN LAG)
+-- ==========================================
+local function Norm(s)
+	return (string.lower(tostring(s or "")):gsub("[^%w]", ""))
+end
+
+local function IsTreeVisible(obj)
+	local cur, n = obj, 0
+	while cur and cur ~= PlayerGui and n < 30 do
+		if cur:IsA("GuiObject") and not cur.Visible then return false end
+		if cur:IsA("ScreenGui") and not cur.Enabled then return false end
+		cur = cur.Parent
+		n += 1
+	end
+	return obj:IsDescendantOf(PlayerGui)
+end
+
+local function HasSoundIdLabel(tb)
+	local p = tb.Parent
+	if not p then return false end
+	for _, d in ipairs(p:GetChildren()) do
+		if d:IsA("TextLabel") and Norm(d.Text) == "soundid" then return true end
+	end
+	local pp = p.Parent
+	if pp then
+		for _, d in ipairs(pp:GetChildren()) do
+			if d:IsA("TextLabel") and Norm(d.Text) == "soundid" then return true end
+		end
+	end
+	return false
+end
+
+local function FindPanelRoot(tb)
+	local anc = tb.Parent
+	for _ = 1, 12 do
+		if not anc or anc:IsA("LayerCollector") then break end
+		for _, d in ipairs(anc:GetDescendants()) do
+			if (d:IsA("TextButton") or d:IsA("TextLabel")) and Norm(d.Text) == "confirm" then
+				return anc
+			end
+		end
+		anc = anc.Parent
+	end
+	local p = tb.Parent
+	return (p and p.Parent and p.Parent.Parent) or p
+end
+
+local function TryAttach(tb, retried)
+	if not tb or not tb.Parent or tb:IsDescendantOf(Gui) then return end
+	if HasSoundIdLabel(tb) then
+		local root = FindPanelRoot(tb)
+		if root then Known[root] = tb end
+	elseif not retried then
+		task.delay(1, function() TryAttach(tb, true) end)
+	end
+end
+
+track(PlayerGui.DescendantAdded:Connect(function(obj)
+	if obj:IsA("TextBox") then
+		task.delay(0.3, function() TryAttach(obj, false) end)
+	end
+end))
+
+task.spawn(function()
+	local n = 0
+	for _, d in ipairs(PlayerGui:GetDescendants()) do
+		if d:IsA("TextBox") then TryAttach(d, true) end
+		n += 1
+		if n % 300 == 0 then task.wait() end
+	end
+end)
+
+-- ==========================================
+-- POSICIONAMIENTO (PEGADO AL PANEL DEL JUEGO)
+-- ==========================================
+-- NOTA (MODIFICADO): los paneles del script se ocultan mientras el juego muestra el menu de canciones
+-- predeterminadas ("Select a category"...), para que no estorben. Solo se muestran con el campo "Sound ID" visible.
+local CatCache = setmetatable({}, { __mode = "k" })
+local function CategoryMenuOpen(root)
+	local c = CatCache[root]
+	if c and os.clock() - c.t < 0.3 then return c.v end
+	local found = false
+	for _, d in ipairs(root:GetDescendants()) do
+		if d:IsA("TextLabel") or d:IsA("TextButton") then
+			local t = Norm(d.Text)
+			if (t == "selectacategory" or t == "othersongs" or t == "originalpiggysongsbybslick") and IsTreeVisible(d) then
+				found = true
+				break
+			end
+		end
+	end
+	CatCache[root] = { t = os.clock(), v = found }
+	return found
+end
+
+local function Valid(root)
+	if not root.Parent then
+		Known[root] = nil
+		return false
+	end
+	local tb = Known[root]
+	if tb and not IsTreeVisible(tb) then return false end
+	if CategoryMenuOpen(root) then return false end
+	return root.AbsoluteSize.X > 0 and IsTreeVisible(root)
+end
+
+local function ChooseRoot()
+	if Active and Valid(Active.Root) then return Active.Root end
+	for root in pairs(Known) do
+		if Valid(root) then return root end
+	end
+	return nil
+end
+
+track(RunService.Heartbeat:Connect(function()
+	local root = ChooseRoot()
+	if not root then
+		if Active then
+			Active = nil
+			SetPreviewIdle()
+		end
+		LeftRoot.Visible = false
+		RightRoot.Visible = false
+		return
+	end
+
+	if not Active or Active.Root ~= root then
+		Active = { Root = root, TextBox = Known[root], Gui = root:FindFirstAncestorWhichIsA("ScreenGui") }
+		SelectedId = nil
+		SetPreviewIdle()
+		RefreshAll()
+		if not HasLoadedOnce then FetchAudios(CurrentQuery, 1, true) end
+	end
+
+	-- NOTA (MODIFICADO): la vista previa reproduce el ID que este pegado en el campo "Sound ID" del juego
+	-- (por si el jugador copia un sonido de otro lugar), no solo lo elegido en la lista.
+	local tbx = Active.TextBox
+	if tbx then
+		local txt = tbx.Text
+		if txt ~= Active.lastText then
+			Active.lastText = txt
+			Active.textT = os.clock()
+		elseif Active.textT and os.clock() - Active.textT > 0.5 then
+			Active.textT = nil
+			local id = string.match(tostring(txt), "%d%d%d+")
+			if id and id ~= LoadedId then
+				SelectedId = id
+				RefreshAll()
+				LoadPreview("ID " .. id, id)
+				task.spawn(function()
+					local okI, info = pcall(function() return MarketplaceService:GetProductInfo(tonumber(id)) end)
+					if okI and type(info) == "table" and type(info.Name) == "string" and info.Name ~= "" and LoadedId == id then
+						PvTitle.Text = info.Name
+					end
+				end)
+			elseif not id and LoadedId then
+				SetPreviewIdle()
+			end
+		end
+	end
+
+	local inset = Vector2.new(0, 0)
+	if Active.Gui and not Active.Gui.IgnoreGuiInset then
+		inset = GuiService:GetGuiInset()
+	end
+	local p = root.AbsolutePosition + inset
+	local s = root.AbsoluteSize
+	local scale = math.clamp(s.X * 0.7 / BASE_W, 0.55, 1.5)
+	local cy = p.Y + s.Y / 2
+
+	LeftScale.Scale = scale
+	RightScale.Scale = scale
+	LeftRoot.Position = UDim2.fromOffset(p.X - GAP, cy)
+	RightRoot.Position = UDim2.fromOffset(p.X + s.X + GAP, cy)
+	LeftRoot.Visible = true
+	RightRoot.Visible = true
+
+	if PreviewSound.IsPlaying and PreviewSound.TimeLength > 0 then
+		PvFill.Size = UDim2.new(math.clamp(PreviewSound.TimePosition / PreviewSound.TimeLength, 0, 1), 0, 1, 0)
+		PvTime.Text = FmtTime(PreviewSound.TimePosition) .. " / " .. FmtTime(PreviewSound.TimeLength)
+	end
+end))
+
+end)
+if not okAudio then warn("Audio Library Finder failed to start: " .. tostring(errAudio)) end
+end
