@@ -1127,6 +1127,7 @@ toolColors = {
     X=Color3.fromRGB(255,50,50), Y=Color3.fromRGB(50,255,50), Z=Color3.fromRGB(50,50,255),
     scale=Color3.fromRGB(0, 120, 255), mirror=Color3.fromHex("F600FF"),
     mirrorCopy=Color3.fromHex("AA00FF"), panel=Color3.fromHex("A54F4F"),
+    hold=Color3.fromRGB(128, 0, 128),   -- NOTA (MODIFICADO): morado puro del tool Hold
     inner=Color3.fromHex("F88A8B"), settingsBG=Color3.fromHex("E06C6C"),
     cards=Color3.fromHex("ED8181"), selectionBox=selectionColor
 }
@@ -7887,20 +7888,20 @@ local ok, err = pcall(function()
 
     -- botones arriba / abajo (se ven solo volando; arrastrables)
     local pad = Instance.new("Frame", gui)
-    pad.Name = "VerticalPad"; pad.Size = UDim2.fromOffset(78, 160); pad.BackgroundColor3 = toolColors.inner
+    pad.Name = "VerticalPad"; pad.Size = UDim2.fromOffset(62, 126); pad.BackgroundColor3 = toolColors.inner
     pad.BorderSizePixel = 0; pad.Visible = false; pad.Active = true
     Instance.new("UICorner", pad).CornerRadius = UDim.new(0, 12)
     local padst = Instance.new("UIStroke", pad); padst.Color = colorBordeEspecial; padst.Thickness = 3; padst.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
     local function padBtn(y, glyph, onDown)
         local b = Instance.new("TextButton", pad)
-        b.Size = UDim2.new(1, -14, 0, 66); b.Position = UDim2.fromOffset(7, y); b.BackgroundColor3 = colorActivo
-        b.BorderSizePixel = 0; b.AutoButtonColor = false; b.Text = glyph; b.Font = Enum.Font.GothamBlack; b.TextSize = 34
-        b.TextColor3 = TEXT_COLOR
+        b.Size = UDim2.new(1, -12, 0, 54); b.Position = UDim2.fromOffset(6, y); b.BackgroundColor3 = colorActivo
+        b.BorderSizePixel = 0; b.AutoButtonColor = false; b.Text = glyph; b.Font = Enum.Font.GothamBlack; b.TextSize = 28
+        b.TextColor3 = Color3.new(1, 1, 1)   -- NOTA (MODIFICADO): flechas blancas
         Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
         b.InputBegan:Connect(function(input)
             local t = input.UserInputType
             if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
-            onDown(true); b.BackgroundColor3 = colorInfo
+            onDown(true); b.BackgroundColor3 = colorInactivo   -- NOTA (MODIFICADO): al pulsar usa el fondo del boton OFF
             local conn
             conn = input.Changed:Connect(function()
                 if input.UserInputState == Enum.UserInputState.End or input.UserInputState == Enum.UserInputState.Cancel then
@@ -7911,8 +7912,9 @@ local ok, err = pcall(function()
         end)
         return b
     end
-    padBtn(7, "▲", function(v) upHeld = v end)
-    padBtn(87, "▼", function(v) downHeld = v end)
+    padBtn(6, "▲", function(v) upHeld = v end)
+    padBtn(66, "▼", function(v) downHeld = v end)
+    -- NOTA (MODIFICADO): se quito el boton ON/OFF; el pad aparece solo al volar (doble toque de salto / V)
 
     -- arrastre (mouse y tactil)
     local function makeDraggable(frame, handle, key, defaultPos)
@@ -7959,9 +7961,9 @@ local ok, err = pcall(function()
     refreshUi = function()
         toggleBtn.Text = NC.flying and "NOCLIP: ON" or "NOCLIP: OFF"
         toggleBtn.BackgroundColor3 = NC.flying and colorActivo or colorInactivo
-        panel.Visible = NC.enabled
-        pad.Visible = NC.enabled and NC.flying
-        if not pad.Visible then upHeld = false; downHeld = false end
+        panel.Visible = false   -- NOTA (MODIFICADO): ya no hay panel; los valores estan en Ajustes
+        pad.Visible = NC.enabled and NC.flying   -- NOTA (MODIFICADO): al activarlo en ajustes solo aparece el UI de subir/bajar
+        if not NC.flying then upHeld = false; downHeld = false end
     end
     toggleBtn.MouseButton1Click:Connect(function() playUISound(); if NC.enabled then toggleNoclip() end end)
 
@@ -7995,6 +7997,11 @@ local ok, err = pcall(function()
         NC.enabled = false
         pcall(stopNoclip)
         pcall(restoreNative)
+    end
+    NC.getSpeeds = function() return noclipSpeed, verticalSpeed end
+    NC.setSpeeds = function(m, v)
+        if m then noclipSpeed = m; PAT_Set.set("ncSpeed", m) end
+        if v then verticalSpeed = v; PAT_Set.set("ncVSpeed", v) end
     end
     refreshUi()
 end)
@@ -8537,7 +8544,21 @@ end
 
 -- NOTA (MODIFICADO): ajustes nuevos -> fly noclip (oculta, no borra, el noclip del juego) y remote control.
 createToggle("place without preview",false,function(v) end) -- NOTA: OFF = preview fantasma como antes (por defecto); ON = crear directo y editar despues
-createToggle("fly noclip panel",false,function(v) if PAT_NC and PAT_NC.setEnabled then PAT_NC.setEnabled(v) end end)
+createToggle("fly noclip",false,function(v) if PAT_NC and PAT_NC.setEnabled then PAT_NC.setEnabled(v) end end)
+-- NOTA (MODIFICADO): valores del fly noclip ahora en Ajustes (antes estaban en un panel que estorbaba)
+local function createNumberSetting(txt, get, set)
+    local card=Instance.new("Frame",scroll); card.Size=UDim2.new(0.95,0,0,IS_MOBILE and 64 or 54); card.BackgroundColor3=colorRow; Instance.new("UICorner",card).CornerRadius=UDim.new(0,10)
+    local lab=Instance.new("TextLabel",card); lab.Size=UDim2.new(0.58,-12,1,0); lab.Position=UDim2.new(0,12,0,0); lab.BackgroundTransparency=1; lab.Font=Enum.Font.GothamBold; lab.Text=txt; lab.TextColor3=TEXT_COLOR; lab.TextSize=IS_MOBILE and 15 or 14; lab.TextXAlignment=Enum.TextXAlignment.Left; lab.TextWrapped=true
+    local tb=Instance.new("TextBox",card); tb.Size=UDim2.new(0.34,0,0.62,0); tb.AnchorPoint=Vector2.new(1,0.5); tb.Position=UDim2.new(1,-10,0.5,0); tb.BackgroundColor3=colorInactivo; tb.BorderSizePixel=0
+    tb.Font=Enum.Font.GothamBold; tb.TextColor3=TEXT_COLOR; tb.TextSize=IS_MOBILE and 15 or 14; tb.ClearTextOnFocus=false; tb.Text=tostring(get()); Instance.new("UICorner",tb).CornerRadius=UDim.new(0,8)
+    tb.FocusLost:Connect(function()
+        local v=tonumber(tb.Text)
+        if v and v>0 and v<=500 then set(v) end
+        tb.Text=tostring(get())
+    end)
+end
+createNumberSetting("fly noclip: move speed", function() return (PAT_NC.getSpeeds and select(1,PAT_NC.getSpeeds())) or 50 end, function(v) if PAT_NC.setSpeeds then PAT_NC.setSpeeds(v,nil) end end)
+createNumberSetting("fly noclip: up / down speed", function() return (PAT_NC.getSpeeds and select(2,PAT_NC.getSpeeds())) or 50 end, function(v) if PAT_NC.setSpeeds then PAT_NC.setSpeeds(nil,v) end end)
 createToggle("remote control",PAT_Remote.enabled,function(v) if PAT_Remote and PAT_Remote.setEnabled then PAT_Remote.setEnabled(v) end end)
 createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)
 createToggle("hide handles on close",hideHandlesOnClose,function(v) hideHandlesOnClose=v end)
@@ -8568,6 +8589,9 @@ do
         l.TextColor3 = TEXT_COLOR; l.Font = bold and Enum.Font.GothamBlack or Enum.Font.Gotham
         l.TextSize = bold and (IS_MOBILE and 15 or 14) or (IS_MOBILE and 12 or 12)
     end
+    line("custom settings tool", true)
+    line("What it does: lets you save block settings the game normally refuses (values below the minimum, negatives such as brightness...).")
+    line("How to use it:\n1. Tap the Custom settings tool (next to copy) or press H.\n2. Tap the block(s) you want to edit.\n3. Open the block settings, type the value and confirm. The value is sent straight to the server.\nNote: if the server itself enforces a limit, that value is still refused (you get a toast).")
     line("delete tool", true)
     line("What it does: deletes every block you have selected (one block, several, or a whole area picked with box-select).")
     line("How to use it:\n1. Select the blocks (tap, multi-select or the box-select icon).\n2. Tap the trash icon in the block editor, right before the convert icon.\n3. If you selected 10 or more blocks it asks first: tap delete to confirm or cancel to keep them.\nPC: press X.")
@@ -8604,9 +8628,9 @@ do
     local tutorialTitle=Instance.new("TextLabel",tutorialCard); tutorialTitle.Size=UDim2.new(1,0,0,24); tutorialTitle.Position=UDim2.new(0,0,0,4); tutorialTitle.BackgroundTransparency=1; tutorialTitle.Text=IS_MOBILE and "touch guide" or "keyboard shortcuts (PC)"; tutorialTitle.TextColor3=TEXT_COLOR; tutorialTitle.Font=Enum.Font.GothamBold; tutorialTitle.TextSize=IS_MOBILE and 15 or 13
     local tutorialText=Instance.new("TextLabel",tutorialCard); tutorialText.Size=UDim2.new(0.9,0,1,-32); tutorialText.Position=UDim2.new(0.05,0,0,30); tutorialText.BackgroundTransparency=1; tutorialText.TextColor3=TEXT_COLOR; tutorialText.Font=Enum.Font.Gotham; tutorialText.TextSize=IS_MOBILE and 13 or 11; tutorialText.TextXAlignment=Enum.TextXAlignment.Left; tutorialText.TextYAlignment=Enum.TextYAlignment.Top; tutorialText.TextWrapped=true
     if IS_MOBILE then
-        tutorialText.Text="• Tap SELECT to pick a block.\n• MOVE / ROTATE / SCALE tools.\n• Drag arrows to move.\n• Drag spheres to resize.\n• Drag arcs to rotate.\n• Tap MIRROR (in scale) to mirror.\n• Tap the ALIGN icon to align multiple blocks.\n• Tap the BOX icon to toggle box-select mode.\n• DELETE (trash icon in the block editor, next to convert): deletes every selected block (asks first when there are 10 or more). Undo brings them back with settings and links.\n• Resize-align icon: REDUPE window (offset / resize / rotation copies, arrays, handles, auto resize-align, wedge). Dock it, drag it or resize it.\n• Player list icon: kick, ban (kicked on every join) and builders."
+        tutorialText.Text="• Tap SELECT to pick a block.\n• MOVE / ROTATE / SCALE tools.\n• Drag arrows to move.\n• Drag spheres to resize.\n• Drag arcs to rotate.\n• Tap MIRROR (in scale) to mirror.\n• Tap the ALIGN icon to align multiple blocks.\n• Tap the BOX icon to toggle box-select mode.\n• DELETE (trash icon in the block editor, next to convert): deletes every selected block (asks first when there are 10 or more). Undo brings them back with settings and links.\n• CUSTOM SETTINGS tool (next to copy): tap blocks with it, then type any value in their settings (even ones the game refuses, like 0.5 or negatives) and confirm.\n• Resize-align icon: REDUPE window (offset / resize / rotation copies, arrays, handles, auto resize-align, wedge). Dock it, drag it or resize it.\n• Player list icon: kick, ban (kicked on every join) and builders."
     else
-        tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nX       = delete selected blocks\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
+        tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nX       = delete selected blocks\nH       = custom settings tool (unlock block settings)\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
     end
 
     local guideCard=Instance.new("Frame",scroll); guideCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 260 or 240); guideCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",guideCard).CornerRadius=UDim.new(0,12)
@@ -9223,6 +9247,7 @@ function enterSelectMode()
 end
 
 function refreshActiveTool()
+    if currentMode=="hold" then return end   -- NOTA (MODIFICADO): Hold se queda en su modo
     if currentMode=="rotate" then activateRotate() else activateMove() end
 end
 
@@ -9249,7 +9274,7 @@ end
 
 function tapSelectAllowed()
     if not tapToSelectEnabled or negateMode or isDragging then return false end
-    if currentMode=="select" then return true end
+    if currentMode=="select" or currentMode=="hold" then return true end   -- NOTA (MODIFICADO)
     return multiSelectEnabled and (currentMode=="move" or currentMode=="rotate")
 end
 
@@ -9268,7 +9293,8 @@ function tryTapSelect(pos)
     if result and result.Instance and isSelectableHit(result.Instance) then
         playUISound()
         local keep=selectTarget(getRealTarget(result.Instance))
-        if not keep then enterSelectMode() end
+        if not keep then if currentMode=="hold" then clearH(true); currentMode="hold" else enterSelectMode() end end
+    elseif currentMode=="hold" then clearH(true); currentMode="hold"; if PAT_Hold then PAT_Hold.refresh() end
     elseif currentMode=="select" then enterSelectMode() end
 end
 
@@ -9313,6 +9339,7 @@ track(Services.UserInput.InputBegan:Connect(function(input,processed)
         elseif input.KeyCode==Enum.KeyCode.Two then activateMove()
         elseif input.KeyCode==Enum.KeyCode.Three then activateRotate()
         elseif input.KeyCode==Enum.KeyCode.Four then activateScale()
+        elseif input.KeyCode==Enum.KeyCode.H then activateHold()   -- NOTA (MODIFICADO): tecla H = Custom settings
         elseif input.KeyCode==Enum.KeyCode.N then
             negateMode=not negateMode
             negateModeBtn.Text=negateMode and "MARK MODE: ON" or "MARK MODE: OFF"
@@ -9774,6 +9801,19 @@ updateTextPanelLayout()
 track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(updateTextPanelLayout))
 text3DBtn.MouseButton1Click:Connect(function() if textPanel.Visible then closeTextPanelImpl() else openTextPanel() end end)
 mirrorCopyBtn.MouseButton1Click:Connect(function() if not targetPart then return end; clearH(false); currentMode="mirrorCopy"; updateGridUI(false); playUISound() end)
+-- NOTA (MODIFICADO): tool CUSTOM SETTINGS (antes "Hold"; selector aparte, tecla H). Con el tool activo los bloques que toques quedan
+-- "desbloqueados": lo que escribas en sus ajustes (ej. Activation Length 0.5) se guarda al confirmar aunque el juego
+-- lo rechace en el cliente. Soporta seleccion multiple y la caja de seleccion como el select normal.
+PAT_Hold = {}
+function activateHold()
+    clearH(false); currentMode="hold"; utilityBtn.Visible=false; updateGridUI(true)
+    outline.Color3=toolColors.hold
+    if targetPart then updateProxy(); outline.LineThickness=outlineThickness; outline.Adornee=proxyPart end
+    playUISound()
+end
+holdToolBtn = createTool("112824639142204", activateHold)
+holdToolBtn.Name = "PAT_CustomSettingsBtn"
+holdToolBtn.ScaleType = Enum.ScaleType.Fit   -- NOTA (MODIFICADO): sin contorno morado en el boton (el contorno morado solo es el de la seleccion)
 createTool(iconIds.rotate,activateRotate)
 createTool(iconIds.scale,activateScale)
 
@@ -9868,7 +9908,7 @@ end
 
 toolBtnList={}
 do
-    local modes={"select","move",nil,"rotate","scale",nil}
+    local modes={"select","move",nil,"hold","rotate","scale",nil}   -- NOTA (MODIFICADO): Hold justo a la derecha de copiar
     local i=0
     for _,ch in ipairs(toolBar:GetChildren()) do
         if ch:IsA("ImageButton") and ch.Name~="PAT_DeleteBtn" then
@@ -9944,6 +9984,7 @@ track(Services.Run.RenderStepped:Connect(function()
         elseif currentMode=="rotate" then outline.Color3=toolColors.rotate
         elseif currentMode=="scale" then outline.Color3=getModeBoxColor("scale")
         elseif currentMode=="mirrorCopy" then outline.Color3=getModeBoxColor("mirrorCopy")
+        elseif currentMode=="hold" then outline.Color3=toolColors.hold   -- NOTA (MODIFICADO)
         else outline.Color3=toolColors.selectionBox end
     end
     PAT_RotatorV2:Drag(); PAT_RotatorV2:Update()
@@ -10809,17 +10850,38 @@ end)
 -- NOTA (MODIFICADO): los paneles del script se ocultan mientras el juego muestra el menu de canciones
 -- predeterminadas ("Select a category"...), para que no estorben. Solo se muestran con el campo "Sound ID" visible.
 local CatCache = setmetatable({}, { __mode = "k" })
+local hideGameMenu = true
+createToggle("hide game song menu", true, function(v) hideGameMenu = v end)   -- NOTA (MODIFICADO)
 local function CategoryMenuOpen(root)
 	local c = CatCache[root]
-	if c and os.clock() - c.t < 0.3 then return c.v end
-	local found = false
+	if c and os.clock() - c.t < 0.2 then return c.v end
+	local matches = {}
 	for _, d in ipairs(root:GetDescendants()) do
 		if d:IsA("TextLabel") or d:IsA("TextButton") then
 			local t = Norm(d.Text)
 			if (t == "selectacategory" or t == "othersongs" or t == "originalpiggysongsbybslick") and IsTreeVisible(d) then
-				found = true
-				break
+				matches[#matches + 1] = d
 			end
+		end
+	end
+	local found = #matches > 0
+	if found and hideGameMenu then
+		-- NOTA (MODIFICADO): en vez de solo esconder los paneles, se OCULTA el menu de canciones del juego
+		-- (el que se abre al tocar "Sound ID"): se sube desde sus textos hasta el contenedor mas alto que no
+		-- contenga el campo "Sound ID" y se apaga.
+		local tb = Known[root]
+		local cand = matches[1]
+		while cand.Parent and not cand.Parent:IsA("LayerCollector") do
+			local par = cand.Parent
+			if tb and tb:IsDescendantOf(par) then break end
+			local all = true
+			for _, m in ipairs(matches) do if not m:IsDescendantOf(par) then all = false; break end end
+			if not all then break end
+			cand = par
+		end
+		if cand:IsA("GuiObject") and cand ~= matches[1] then
+			pcall(function() cand.Visible = false end)
+			found = false
 		end
 	end
 	CatCache[root] = { t = os.clock(), v = found }
@@ -10914,6 +10976,227 @@ track(RunService.Heartbeat:Connect(function()
 	end
 end))
 
+
+-- NOTA (MODIFICADO): detector mas agresivo del menu de canciones del juego (el de "Select a category"). Revisa TODO
+-- PlayerGui (no solo el panel del Sound ID), reacciona a lo que se crea al instante y, al tocar el campo Sound ID,
+-- oculta los paneles que aparezcan de golpe. Imprime en consola lo que oculta ("[PAT] hid ...") para poder ubicarlo.
+local function isMenuText(t)
+	local n = Norm(t)
+	return n ~= "" and (string.find(n, "selectacategory", 1, true) or string.find(n, "originalpiggysongs", 1, true)
+		or n == "othersongs" or string.find(n, "horrorphantom", 1, true)) ~= nil
+end
+local function tryHideFrom(obj)
+	if not hideGameMenu or not obj or not obj.Parent then return end
+	if obj:IsDescendantOf(Gui) or obj:IsDescendantOf(MainUI) or obj:IsDescendantOf(ModalUI) then return end
+	if not (obj:IsA("TextLabel") or obj:IsA("TextButton")) or not isMenuText(obj.Text) then return end
+	local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1000, 1000)
+	local cand = obj
+	while cand.Parent and not cand.Parent:IsA("LayerCollector") do
+		local par = cand.Parent
+		if not par:IsA("GuiObject") then break end
+		if par:FindFirstChildWhichIsA("TextBox", true) then break end
+		if par.AbsoluteSize.X > vp.X * 0.9 and par.AbsoluteSize.Y > vp.Y * 0.9 then break end
+		cand = par
+	end
+	if cand:IsA("GuiObject") and cand.Visible and cand ~= obj then
+		cand.Visible = false
+		print("[PAT] hid game song menu: " .. cand:GetFullName())
+	end
+end
+task.spawn(function()
+	while Gui and Gui.Parent do
+		if hideGameMenu then
+			local n = 0
+			for _, d in ipairs(PlayerGui:GetDescendants()) do
+				if d:IsA("TextLabel") or d:IsA("TextButton") then pcall(tryHideFrom, d) end
+				n += 1
+				if n % 400 == 0 then task.wait() end
+			end
+		end
+		task.wait(0.25)
+	end
+end)
+track(PlayerGui.DescendantAdded:Connect(function(obj)
+	if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+		for _, dt in ipairs({ 0, 0.05, 0.2 }) do task.delay(dt, function() pcall(tryHideFrom, obj) end) end
+	end
+end))
+-- respaldo: al tocar Sound ID, cualquier panel grande que se haga visible de golpe (y no contenga el campo) se oculta
+track(game:GetService("UserInputService").TextBoxFocused:Connect(function(tb)
+	if not hideGameMenu or not HasSoundIdLabel(tb) then return end
+	local before = {}
+	for _, d in ipairs(PlayerGui:GetDescendants()) do
+		if d:IsA("GuiObject") and d.Visible then before[d] = true end
+	end
+	for _, dt in ipairs({ 0.15, 0.5 }) do
+		task.delay(dt, function()
+			for _, d in ipairs(PlayerGui:GetDescendants()) do
+				if d:IsA("Frame") and d.Visible and not before[d] and not d:IsDescendantOf(Gui)
+					and not d:IsDescendantOf(MainUI) and not d:IsDescendantOf(ModalUI)
+					and d.AbsoluteSize.X > 140 and d.AbsoluteSize.Y > 100
+					and not tb:IsDescendantOf(d) and not d:FindFirstChildWhichIsA("TextBox", true)
+					and not (d.Parent and d.Parent:IsA("GuiObject") and not before[d.Parent] and d.Parent.Visible) then
+					d.Visible = false
+					print("[PAT] hid new panel after Sound ID tap: " .. d:GetFullName())
+				end
+			end
+		end)
+	end
+end))
 end)
 if not okAudio then warn("Audio Library Finder failed to start: " .. tostring(errAudio)) end
+end
+
+-- ============================================================================================
+-- NOTA (MODIFICADO): logica del tool CUSTOM SETTINGS (antes "Hold"; boton junto a copiar, tecla H, ver activateHold()).
+-- Con el tool activo y bloques seleccionados, lo que escribas en los campos de ajustes (numeros, negativos, valores por
+-- debajo del minimo...) se recuerda MIENTRAS escribes (el juego vacia el campo al cerrar el teclado) y se envia por
+-- UpdateBlockSettings. Despues se "hace cumplir" durante 15 s: si el juego (al confirmar) lo pisa con su valor recortado,
+-- se vuelve a enviar el tuyo (max. 6 intentos por valor). Solo campos numericos.
+-- ============================================================================================
+do
+local okHold, errHold = pcall(function()
+    local pending = {}          -- name -> { val = number|bool, tries = 0, t = os.clock() }
+    local lastText = setmetatable({}, { __mode = "k" })
+    local origText = setmetatable({}, { __mode = "k" })
+    local watch = setmetatable({}, { __mode = "k" })
+    local function norm(x) return (string.lower(tostring(x or "")):gsub("[^%w]", "")) end
+    local function active() return currentMode == "hold" end
+    local function ours(tb) return tb:IsDescendantOf(MainUI) or tb:IsDescendantOf(ModalUI) end
+
+    local function selectedBlocks()
+        pcall(pruneSelection)
+        local list, seen = {}, {}
+        for _, o in ipairs(selectedObjects or {}) do
+            local c = getBlockInfo(o) or o
+            if c and c.Parent and not seen[c] then seen[c] = true; list[#list + 1] = c end
+        end
+        return list
+    end
+
+    local function parseNum(t)
+        t = tostring(t or ""):gsub("%s+", "")
+        local n = tonumber(t)
+        if n then return n end
+        local m = string.match(t, "^%-?%d*%.?%d+")
+        return m and tonumber(m) or nil
+    end
+
+    local function matchName(tb, conf)
+        local cands = { tb.Name, tb.PlaceholderText }
+        local a = tb.Parent
+        for _ = 1, 4 do
+            if not a or a:IsA("LayerCollector") then break end
+            cands[#cands + 1] = a.Name
+            for _, d in ipairs(a:GetChildren()) do
+                if d:IsA("TextLabel") then cands[#cands + 1] = d.Text end
+            end
+            a = a.Parent
+        end
+        local best, bl = nil, 0
+        for _, v in ipairs(conf:GetChildren()) do
+            if v:IsA("ValueBase") and (type(v.Value) == "number") then
+                local nv = norm(v.Name)
+                for _, cd in ipairs(cands) do
+                    local nc = norm(cd)
+                    if #nv >= 3 and #nc >= 3 and (nc == nv or string.find(nc, nv, 1, true) or string.find(nv, nc, 1, true)) then
+                        if #nv > bl then best, bl = v.Name, #nv end
+                    end
+                end
+            end
+        end
+        if best then return best end
+        -- respaldo: el campo que tenia ese mismo valor antes de editarlo (si es unico)
+        local o = parseNum(origText[tb])
+        if o then
+            local hit, n = nil, 0
+            for _, v in ipairs(conf:GetChildren()) do
+                if v:IsA("ValueBase") and type(v.Value) == "number" and math.abs(v.Value - o) < 1e-6 then hit = v.Name; n = n + 1 end
+            end
+            if n == 1 then return hit end
+        end
+        return nil
+    end
+
+    local function push(name, val)
+        pending[name] = { val = val, tries = 0, t = os.clock() }
+    end
+
+    local running = false
+    local function enforce()
+        if running then return end
+        running = true
+        task.spawn(function()
+            local fns = getFunctions()
+            local ubs = fns and fns:FindFirstChild("UpdateBlockSettings")
+            local okN, badN = 0, 0
+            local announced = {}
+            while ubs and next(pending) do
+                local blocks = selectedBlocks()
+                for name, rec in pairs(pending) do
+                    if os.clock() - rec.t > 15 or rec.tries >= 6 then
+                        if rec.tries >= 6 and not announced[name] then badN = badN + 1 end
+                        pending[name] = nil
+                    else
+                        local pushed = false
+                        for _, c in ipairs(blocks) do
+                            local conf = c:FindFirstChild("Configuration")
+                            local obj = conf and conf:FindFirstChild(name)
+                            if obj and obj:IsA("ValueBase") then
+                                local same
+                                if type(rec.val) == "number" and type(obj.Value) == "number" then same = math.abs(obj.Value - rec.val) < 1e-6
+                                else same = obj.Value == rec.val end
+                                if not same then
+                                    pcall(function() ubs:InvokeServer(c, { [name] = rec.val }) end)
+                                    pushed = true
+                                end
+                            end
+                        end
+                        if pushed then rec.tries = rec.tries + 1 else
+                            if not rec.ok then rec.ok = true; okN = okN + 1 end
+                        end
+                    end
+                end
+                task.wait(0.45)
+            end
+            if okN > 0 then showToast("Custom settings: saved", colorInfo)
+            elseif badN > 0 then showToast("Custom settings: the server did not accept that value", colorEliminarCard) end
+            running = false
+        end)
+    end
+
+    -- mientras se escribe (antes de que el juego vacie el campo)
+    track(Services.UserInput.TextBoxFocused:Connect(function(tb)
+        if not active() or ours(tb) then return end
+        lastText[tb] = nil
+        origText[tb] = tb.Text
+        if watch[tb] then return end
+        watch[tb] = track(tb:GetPropertyChangedSignal("Text"):Connect(function()
+            if not tb:IsFocused() then return end
+            local n = parseNum(tb.Text)
+            if n then lastText[tb] = n end
+        end))
+    end))
+
+    track(Services.UserInput.TextBoxFocusReleased:Connect(function(tb)
+        if not active() or ours(tb) then return end
+        local num = lastText[tb] or parseNum(tb.Text)
+        lastText[tb] = nil
+        if not num then return end
+        local blocks = selectedBlocks()
+        local conf
+        for _, c in ipairs(blocks) do conf = c:FindFirstChild("Configuration"); if conf then break end end
+        if not conf then showToast("Custom settings: tap the block with this tool first", colorInactivo); return end
+        local name = matchName(tb, conf)
+        if not name then return end
+        push(name, num)
+        -- el juego puede dejar el campo vacio: se vuelve a mostrar el valor escrito
+        task.delay(0.2, function() if tb.Parent and tb.Text == "" then tb.Text = tostring(num) end end)
+        task.delay(0.6, enforce)
+    end))
+
+
+    PAT_Hold.refresh = function() pending = {} end
+end)
+if not okHold then warn("Custom settings tool failed to start: " .. tostring(errHold)) end
 end
