@@ -10175,7 +10175,7 @@ pcall(trackInst, Gui)   -- NOTA (MODIFICADO): se limpia junto con el resto del s
 -- ---------- PANEL IZQUIERDO (PREVIEW) ----------
 local LeftRoot = New("Frame", {
 	Name = "PreviewPanel",
-	Size = UDim2.fromOffset(BASE_W, BASE_H),
+	Size = UDim2.fromOffset(BASE_W, 400),   -- NOTA (MODIFICADO): mas alto para los nuevos controles
 	AnchorPoint = Vector2.new(1, 0.5),
 	BackgroundColor3 = COLOR_BG,
 	BorderSizePixel = 0,
@@ -10197,37 +10197,34 @@ local PvTitle = New("TextLabel", {
 }, LeftRoot)
 New("UITextSizeConstraint", { MaxTextSize = 24, MinTextSize = 11 }, PvTitle)
 
-local PvSpeaker = New("ImageLabel", {
-	Size = UDim2.fromOffset(110, 110),
-	Position = UDim2.new(0.5, -66, 0, 66),
+-- NOTA (MODIFICADO): reproductor rediseñado con los iconos del usuario
+-- NOTA (MODIFICADO): iconos del reproductor actualizados con los nuevos IDs.
+local ICON_PLAYING = "rbxassetid://74573288208999"    -- reproduciendo audio
+local ICON_NOAUDIO = "rbxassetid://123479318836253"  -- sin audio (x)
+local ICON_PAUSE   = "rbxassetid://108909793889911"   -- tocar para pausar (II)
+local ICON_RESUME  = "rbxassetid://98409084449930"    -- pausa, tocar para reanudar (play)
+
+local PvIcon = New("ImageLabel", {
+	Size = UDim2.fromOffset(100, 100),
+	Position = UDim2.new(0.5, -50, 0, 54),
 	BackgroundTransparency = 1,
-	Image = "rbxassetid://6034308946",
-	ImageColor3 = COLOR_LIGHT,
+	Image = ICON_NOAUDIO,
 }, LeftRoot)
 
-local PvX = New("Frame", {
-	Size = UDim2.fromOffset(40, 40),
-	Position = UDim2.new(0.5, 30, 0, 100),
+-- barra de duracion (se puede deslizar)
+local PvSeekHit = New("TextButton", {
+	Size = UDim2.new(1, -24, 0, 28),
+	Position = UDim2.new(0, 12, 0, 162),
 	BackgroundTransparency = 1,
+	Text = "",
+	AutoButtonColor = false,
 }, LeftRoot)
-for _, rot in ipairs({ 45, -45 }) do
-	local bar = New("Frame", {
-		Size = UDim2.fromOffset(9, 44),
-		Position = UDim2.fromScale(0.5, 0.5),
-		AnchorPoint = Vector2.new(0.5, 0.5),
-		Rotation = rot,
-		BackgroundColor3 = COLOR_LIGHT,
-		BorderSizePixel = 0,
-	}, PvX)
-	Round(bar, 4)
-end
-
 local PvTrack = New("Frame", {
-	Size = UDim2.new(1, -24, 0, 7),
-	Position = UDim2.new(0, 12, 0, 204),
+	Size = UDim2.new(1, 0, 0, 8),
+	Position = UDim2.new(0, 0, 0.5, -4),
 	BackgroundColor3 = Color3.fromRGB(0, 0, 0),
 	BorderSizePixel = 0,
-}, LeftRoot)
+}, PvSeekHit)
 Round(PvTrack, 4)
 local PvFill = New("Frame", {
 	Size = UDim2.new(0, 0, 1, 0),
@@ -10235,26 +10232,78 @@ local PvFill = New("Frame", {
 	BorderSizePixel = 0,
 }, PvTrack)
 Round(PvFill, 4)
-
-local PvPlay = New("TextButton", {
-	Size = UDim2.fromOffset(60, 40),
-	Position = UDim2.new(0.5, -30, 0, 220),
-	BackgroundTransparency = 1,
-	Text = "▶",
-	TextColor3 = COLOR_LIGHT,
-	Font = Enum.Font.GothamBold,
-	TextSize = 26,
-}, LeftRoot)
+local PvKnob = New("Frame", {
+	Size = UDim2.fromOffset(18, 18),
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0, 0, 0.5, 0),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+	BorderSizePixel = 0,
+	ZIndex = 3,
+}, PvTrack)
+Round(PvKnob, 9)
 
 local PvTime = New("TextLabel", {
-	Size = UDim2.new(1, -24, 0, 44),
-	Position = UDim2.new(0, 12, 1, -56),
+	Size = UDim2.new(1, -24, 0, 22),
+	Position = UDim2.new(0, 12, 0, 190),
 	BackgroundTransparency = 1,
 	Text = "N/A",
 	TextColor3 = COLOR_TEXT,
 	Font = Enum.Font.Gotham,
-	TextSize = 26,
+	TextSize = 18,
 }, LeftRoot)
+
+-- controles: -5s | play/pausa (grande) | +5s
+local function SmallBtn(text, x, y, w, h)
+	local b = New("TextButton", {
+		Size = UDim2.fromOffset(w, h),
+		Position = UDim2.fromOffset(x, y),
+		BackgroundColor3 = COLOR_ROW,
+		BorderSizePixel = 0,
+		Text = text,
+		TextColor3 = COLOR_TEXT,
+		Font = Enum.Font.GothamBold,
+		TextSize = 14,
+	}, LeftRoot)
+	Round(b, 8)
+	return b
+end
+local PvBack = SmallBtn("-5s", 44, 238, 48, 48)
+local PvFwd = SmallBtn("+5s", 188, 238, 48, 48)
+local PvPlay = New("ImageButton", {   -- NOTA (MODIFICADO): boton play/pausa mas grande, con tus iconos
+	Size = UDim2.fromOffset(78, 78),
+	Position = UDim2.new(0.5, -39, 0, 223),
+	BackgroundTransparency = 1,
+	Image = ICON_RESUME,
+	ScaleType = Enum.ScaleType.Fit,
+}, LeftRoot)
+
+-- funciones extra: loop, velocidad, copiar ID
+local PvLoop = SmallBtn("Loop: off", 12, 312, 80, 30)
+local PvSpeed = SmallBtn("Speed 1x", 100, 312, 80, 30)
+local PvCopy = SmallBtn("Copy ID", 188, 312, 80, 30)
+
+-- volumen
+New("TextLabel", {
+	Size = UDim2.fromOffset(40, 24), Position = UDim2.fromOffset(12, 358),
+	BackgroundTransparency = 1, Text = "Vol", TextColor3 = COLOR_TEXT, Font = Enum.Font.GothamBold,
+	TextSize = 14, TextXAlignment = Enum.TextXAlignment.Left,
+}, LeftRoot)
+local PvVolHit = New("TextButton", {
+	Size = UDim2.new(1, -72, 0, 24), Position = UDim2.fromOffset(52, 356),
+	BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+}, LeftRoot)
+local PvVolTrack = New("Frame", {
+	Size = UDim2.new(1, 0, 0, 6), Position = UDim2.new(0, 0, 0.5, -3),
+	BackgroundColor3 = Color3.fromRGB(0, 0, 0), BorderSizePixel = 0,
+}, PvVolHit)
+Round(PvVolTrack, 3)
+local PvVolFill = New("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0 }, PvVolTrack)
+Round(PvVolFill, 3)
+local PvVolKnob = New("Frame", {
+	Size = UDim2.fromOffset(16, 16), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+	BackgroundColor3 = Color3.fromRGB(255, 255, 255), BorderSizePixel = 0, ZIndex = 3,
+}, PvVolTrack)
+Round(PvVolKnob, 8)
 
 local PreviewSound = New("Sound", { Volume = 1, Looped = false }, Gui)
 
@@ -10447,6 +10496,32 @@ local FallbackAudios = {
 -- ==========================================
 local PreviewHasAudio = false
 local LoadedId = nil
+local Seeking = false
+local SpeedList = { 0.5, 0.75, 1, 1.25, 1.5, 2 }
+local SpeedIdx = 3
+
+local function SetFrac(fill, knob, f)
+	f = math.clamp(f, 0, 1)
+	fill.Size = UDim2.new(f, 0, 1, 0)
+	knob.Position = UDim2.new(f, 0, 0.5, 0)
+end
+
+-- icono principal y boton de play/pausa segun el estado
+local function RefreshPlayer()
+	PvIcon.Image = PreviewHasAudio and ICON_PLAYING or ICON_NOAUDIO
+	PvPlay.Image = (PreviewHasAudio and PreviewSound.IsPlaying) and ICON_PAUSE or ICON_RESUME
+	PvPlay.ImageTransparency = PreviewHasAudio and 0 or 0.5
+end
+
+local function UpdateProgress()
+	if PreviewHasAudio and PreviewSound.TimeLength > 0 then
+		if not Seeking then
+			SetFrac(PvFill, PvKnob, PreviewSound.TimePosition / PreviewSound.TimeLength)
+			PvTime.Text = FmtTime(PreviewSound.TimePosition) .. " / " .. FmtTime(PreviewSound.TimeLength)
+		end
+	end
+	RefreshPlayer()
+end
 
 local function SetPreviewIdle()
 	PreviewGen += 1
@@ -10454,10 +10529,9 @@ local function SetPreviewIdle()
 	PreviewHasAudio = false
 	LoadedId = nil
 	PvTitle.Text = "Audio Not Found"
-	PvX.Visible = true
 	PvTime.Text = "N/A"
-	PvPlay.Text = "▶"
-	PvFill.Size = UDim2.new(0, 0, 1, 0)
+	SetFrac(PvFill, PvKnob, 0)
+	RefreshPlayer()
 end
 
 local function LoadPreview(name, id)
@@ -10468,10 +10542,9 @@ local function LoadPreview(name, id)
 	PreviewHasAudio = false
 	PreviewSound.SoundId = "rbxassetid://" .. tostring(id)
 	PvTitle.Text = tostring(name)
-	PvX.Visible = false
 	PvTime.Text = "..."
-	PvPlay.Text = "▶"
-	PvFill.Size = UDim2.new(0, 0, 1, 0)
+	SetFrac(PvFill, PvKnob, 0)
+	RefreshPlayer()
 
 	task.spawn(function()
 		local t0 = os.clock()
@@ -10479,12 +10552,12 @@ local function LoadPreview(name, id)
 		if gen ~= PreviewGen then return end
 		if PreviewSound.IsLoaded and PreviewSound.TimeLength > 0 then
 			PreviewHasAudio = true
-			PvTime.Text = FmtTime(PreviewSound.TimeLength)
+			PvTime.Text = "0:00 / " .. FmtTime(PreviewSound.TimeLength)
 		else
 			PvTitle.Text = "Audio Not Found"
-			PvX.Visible = true
 			PvTime.Text = "N/A"
 		end
+		RefreshPlayer()
 	end)
 end
 
@@ -10492,18 +10565,88 @@ PvPlay.MouseButton1Click:Connect(function()
 	if not PreviewHasAudio then return end
 	if PreviewSound.IsPlaying then
 		PreviewSound:Pause()
-		PvPlay.Text = "▶"
 	else
 		PreviewSound:Resume()
 		if not PreviewSound.IsPlaying then PreviewSound:Play() end
-		PvPlay.Text = "⏸"
 	end
+	RefreshPlayer()
 end)
 
 PreviewSound.Ended:Connect(function()
-	PvPlay.Text = "▶"
-	PvFill.Size = UDim2.new(0, 0, 1, 0)
-	if PreviewHasAudio then PvTime.Text = FmtTime(PreviewSound.TimeLength) end
+	SetFrac(PvFill, PvKnob, 0)
+	if PreviewHasAudio then PvTime.Text = "0:00 / " .. FmtTime(PreviewSound.TimeLength) end
+	RefreshPlayer()
+end)
+
+-- saltar +-5 s
+local function Skip(d)
+	if not (PreviewHasAudio and PreviewSound.TimeLength > 0) then return end
+	PreviewSound.TimePosition = math.clamp(PreviewSound.TimePosition + d, 0, math.max(0, PreviewSound.TimeLength - 0.05))
+	UpdateProgress()
+end
+PvBack.MouseButton1Click:Connect(function() Skip(-5) end)
+PvFwd.MouseButton1Click:Connect(function() Skip(5) end)
+
+-- loop / velocidad / copiar ID
+PvLoop.MouseButton1Click:Connect(function()
+	PreviewSound.Looped = not PreviewSound.Looped
+	PvLoop.Text = PreviewSound.Looped and "Loop: on" or "Loop: off"
+	PvLoop.BackgroundColor3 = PreviewSound.Looped and COLOR_SELECTED or COLOR_ROW
+end)
+PvSpeed.MouseButton1Click:Connect(function()
+	SpeedIdx = SpeedIdx % #SpeedList + 1
+	PreviewSound.PlaybackSpeed = SpeedList[SpeedIdx]
+	PvSpeed.Text = "Speed " .. tostring(SpeedList[SpeedIdx]) .. "x"
+end)
+PvCopy.MouseButton1Click:Connect(function()
+	local id = LoadedId or (Active and Active.TextBox and string.match(Active.TextBox.Text, "%d+"))
+	if not id then return end
+	local okC = pcall(function() setclipboard(id) end)
+	showToast(okC and ("ID copied: " .. id) or "Your executor has no clipboard support", colorInfo)
+end)
+
+-- deslizadores (duracion y volumen): arrastrar con mouse o dedo
+local UISv = game:GetService("UserInputService")
+local function MakeSlider(hit, track, onDrag, onEnd, onStart)
+	local dragging = false
+	local function frac(input)
+		return math.clamp((input.Position.X - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
+	end
+	hit.InputBegan:Connect(function(input)
+		local t = input.UserInputType
+		if t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.Touch then return end
+		dragging = true
+		if onStart then onStart() end
+		onDrag(frac(input))
+		local conn
+		conn = UISv.InputChanged:Connect(function(i2)
+			if dragging and (i2.UserInputType == Enum.UserInputType.MouseMovement or i2.UserInputType == Enum.UserInputType.Touch) then
+				onDrag(frac(i2))
+			end
+		end)
+		local conn2
+		conn2 = UISv.InputEnded:Connect(function(i3)
+			if i3 == input or i3.UserInputType == Enum.UserInputType.MouseButton1 then
+				dragging = false
+				conn:Disconnect(); conn2:Disconnect()
+				if onEnd then onEnd(frac(i3)) end
+			end
+		end)
+	end)
+end
+MakeSlider(PvSeekHit, PvTrack, function(f)
+	if not (PreviewHasAudio and PreviewSound.TimeLength > 0) then return end
+	SetFrac(PvFill, PvKnob, f)
+	PvTime.Text = FmtTime(f * PreviewSound.TimeLength) .. " / " .. FmtTime(PreviewSound.TimeLength)
+end, function(f)
+	if PreviewHasAudio and PreviewSound.TimeLength > 0 then
+		PreviewSound.TimePosition = math.clamp(f * PreviewSound.TimeLength, 0, math.max(0, PreviewSound.TimeLength - 0.05))
+	end
+	Seeking = false
+end, function() Seeking = true end)
+MakeSlider(PvVolHit, PvVolTrack, function(f)
+	PreviewSound.Volume = f
+	SetFrac(PvVolFill, PvVolKnob, f)
 end)
 
 -- ==========================================
@@ -10970,10 +11113,7 @@ track(RunService.Heartbeat:Connect(function()
 	LeftRoot.Visible = true
 	RightRoot.Visible = true
 
-	if PreviewSound.IsPlaying and PreviewSound.TimeLength > 0 then
-		PvFill.Size = UDim2.new(math.clamp(PreviewSound.TimePosition / PreviewSound.TimeLength, 0, 1), 0, 1, 0)
-		PvTime.Text = FmtTime(PreviewSound.TimePosition) .. " / " .. FmtTime(PreviewSound.TimeLength)
-	end
+	UpdateProgress()   -- NOTA (MODIFICADO)
 end))
 
 
