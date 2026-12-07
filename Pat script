@@ -5764,8 +5764,9 @@ negateOrig = setmetatable({}, {__mode = "k"})
 
 local NEG_EPS = 0.01
 local NEG_MIN_PIECE = 0.05
-local NEG_MAX_PIECES = 600
-local NEG_MAX_TARGETS = 400
+-- NOTA (MODIFICADO): negate sin limites (antes 600 piezas / 400 bloques)
+local NEG_MAX_PIECES = math.huge
+local NEG_MAX_TARGETS = math.huge
 
 function PAT_BlockOf(inst)
     local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap")
@@ -12132,7 +12133,7 @@ if not okF3X then warn("F3X tools failed to start: " .. tostring(errF3X)) end
 --    al salto (Move / Resize / Rotate) hace que aparezcan los handles; tocarlo otra vez los esconde.
 --  * Se ocultan Move / Rotate / Scale de la barra propia (el resto de herramientas se queda).
 --  * Con Rotate elegido se esconden los botones Rotate y Tilt del juego; con Move siguen girando 90 grados.
---  * Sub-ajuste "piggy button layout (test)": reordena clone / local-global / multi-select / mirror / grid.
+--  * Sub-ajuste "Curly's game creator(pbmc) ui style": reordena clone / local-global / multi-select / mirror / grid.
 --  * Se apaga en settings: "native toolbar mode (test)".
 -- ============================================================================================
 do
@@ -12144,7 +12145,7 @@ local okNB, errNB = pcall(function()
     PAT_NB = NB
     local UI = {}
     local STEP = 74                                   -- separacion entre botones nativos (68 + 6)
-    local ROT_ICON = "rbxassetid://96923383777402"
+    local ROT_ICON = "rbxassetid://98333813694680"   -- NOTA (MODIFICADO): icono con el mismo fondo que los botones del juego
     local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.fromRGB(255, 205, 205)
     local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
 
@@ -12334,14 +12335,26 @@ local okNB, errNB = pcall(function()
         if not NB.active() then return end
         local was = NB.isCommitted()
         NB.other = false
-        NB.tool = t
         if t == nil then
+            -- None (se abre el toolbar): se recuerda la herramienta y si tenia handles
+            if NB.tool ~= nil then NB.lastTool = NB.tool; NB.lastCommitted = was end
+            NB.tool = nil
             if was then NB.uncommit() end
-        elseif was then
-            if t == "rotate" then pcall(activateRotate) elseif t == "scale" then pcall(activateScale) else pcall(activateMove) end
         else
-            if currentMode == "None" then currentMode = "select" end
-            NB.pendingStyle()
+            local prev = NB.tool or NB.lastTool
+            local prevCommit = was or NB.lastCommitted
+            NB.lastTool, NB.lastCommitted = nil, false
+            NB.tool = t
+            if targetPart and prevCommit and prev == t then
+                -- tocar otra vez la misma herramienta: se deselecciona el bloque y se puede elegir otro
+                pcall(enterSelectMode)
+            elseif targetPart and prevCommit then
+                -- otra herramienta con el bloque ya seleccionado: los handles cambian
+                if t == "rotate" then pcall(activateRotate) elseif t == "scale" then pcall(activateScale) else pcall(activateMove) end
+            else
+                if currentMode == "None" then currentMode = "select" end
+                NB.pendingStyle()
+            end
         end
         NB.refresh(); NB.updateAux()
     end
@@ -12426,7 +12439,7 @@ local okNB, errNB = pcall(function()
         if NB.rot then pcall(function() NB.rot:Destroy() end); NB.rot = nil end
         if NB.bar and NB.bar.Parent and NB.baseSize then pcall(function() NB.bar.Size = NB.baseSize end) end
         NB.bar = nil; NB.baseSize = nil
-        NB.tool = nil; NB.other = false
+        NB.tool = nil; NB.other = false; NB.lastTool = nil; NB.lastCommitted = false
         NB.updateAux()
     end
 
@@ -12531,15 +12544,13 @@ local okNB, errNB = pcall(function()
         return _refreshTool(...)
     end
 
-    -- Click Select permanente: tocar un bloque lo selecciona (tambien con handles activos)
+    -- Click Select permanente: tocar un bloque lo selecciona (sin handles activos)
     local _tapAllowed = tapSelectAllowed
     tapSelectAllowed = function(...)
         if NB.active() and currentMode ~= "hold" and currentMode ~= "f3x" then
             if NB.other then return false end
             if currentMode == "None" then currentMode = "select" end
-            if currentMode == "move" or currentMode == "rotate" or currentMode == "scale" then
-                return tapToSelectEnabled and not negateMode and not isDragging
-            end
+            -- con handles activos el bloque queda bloqueado: solo cambia al tocar otra vez la herramienta (o con multi-select)
         end
         return _tapAllowed(...)
     end
@@ -12556,7 +12567,7 @@ local okNB, errNB = pcall(function()
         NB.refresh()
     end)
     -- sub-ajuste: solo se muestra con el modo toolbar nativo activo
-    local layoutCard = createToggle("piggy button layout (test)", true, function(v)
+    local layoutCard = createToggle("Curly's game creator(pbmc) ui style", true, function(v)
         NB.layoutOn = v
         if NB.uiApplied then
             if v then NB.layoutApply() else NB.layoutRestore() end
