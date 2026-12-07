@@ -12151,6 +12151,7 @@ if not okF3X then warn("F3X tools failed to start: " .. tostring(errF3X)) end
 --  * Click Select automatico: sin herramienta elegida no se selecciona nada; con una elegida, tocar bloques muestra
 --    una caja delgada y el boton junto al salto hace que aparezcan los handles (tocarlo otra vez los esconde).
 --  * Con handles activos el bloque queda bloqueado: se cambia tocando otra vez la herramienta.
+--  * Con multi-select, tocar otro bloque solo lo marca; el boton junto al salto lo agrega a la seleccion.
 --  * Con Rotate elegido se esconden los botones Rotate y Tilt del juego; con Move siguen girando 90 grados.
 --  * Sub-ajuste "Curly's game creator(pbmc) ui style": reordena clone / local-global / multi-select / mirror / grid.
 --  * Se apaga en settings: "native toolbar mode (test)".
@@ -12164,6 +12165,7 @@ local okNB, errNB = pcall(function()
                  copyMoved = false, gearMoved = false, orig = {}, lastTool = nil, lastCommitted = false }
     PAT_NB = NB
     local UI = {}
+    local _selectTarget = selectTarget                -- original (se envuelve mas abajo para el multi-select)
     local STEP = 74                                   -- separacion entre botones nativos (68 + 6)
     local ROT_ICON = "rbxassetid://98333813694680"
     local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.fromRGB(255, 205, 205)
@@ -12382,7 +12384,7 @@ local okNB, errNB = pcall(function()
             UI.multi.MouseButton1Click:Connect(function()
                 if NB.tool == "scale" then return end
                 multiSelectEnabled = not multiSelectEnabled
-                playUISound(); NB.layoutText()
+                playUISound(); NB.layoutText(); NB.refresh()
             end)
             UI.util.MouseButton1Click:Connect(function()
                 if NB.tool == "scale" then isMirrorOn = not isMirrorOn
@@ -12404,8 +12406,37 @@ local okNB, errNB = pcall(function()
         pcall(updateGridUI, currentMode ~= "scale")
     end
 
+    -- ---------- multi-select seguro: tocar marca un candidato, el boton junto al salto lo confirma ----------
+    function NB.clearCandidate()
+        NB.candidate = nil
+        if NB.candBox then NB.candBox.Adornee = nil end
+    end
+    function NB.setCandidate(t)
+        if NB.candidate == t then NB.clearCandidate(); return end   -- tocar otra vez el mismo bloque lo desmarca
+        NB.candidate = t
+        if not NB.candBox then
+            NB.candBox = Instance.new("SelectionBox", workspace); NB.candBox.Name = "PAT_NB_Candidate"; trackInst(NB.candBox)
+            NB.candBox.LineThickness = 0.03; NB.candBox.Transparency = 0.45; NB.candBox.Color3 = Color3.fromRGB(255, 214, 92)
+        end
+        NB.candBox.Adornee = t
+    end
+    function NB.checkCandidate()
+        local c = NB.candidate
+        if not c then return end
+        if not (NB.active() and NB.tool and multiSelectEnabled and targetPart and c.Parent) then NB.clearCandidate() end
+    end
+    function NB.confirmCandidate()
+        local c = NB.candidate
+        NB.clearCandidate()
+        if c and c.Parent and multiSelectEnabled and targetPart then
+            -- agrega (o quita, si ya estaba) el bloque marcado
+            if not _selectTarget(c) then pcall(enterSelectMode) end
+        end
+    end
+
     -- ---------- estado de la herramienta ----------
     function NB.refresh()
+        NB.checkCandidate()
         if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil end
         if NB.rot and NB.rot.Parent then
             local ic = NB.rot:FindFirstChild("PAT_RotateIcon")
@@ -12433,6 +12464,7 @@ local okNB, errNB = pcall(function()
 
     function NB.setTool(t)
         if not NB.active() then return end
+        NB.clearCandidate()
         local was = NB.isCommitted()
         NB.other = false
         if t ~= nil and currentMode == "hold" then
@@ -12477,6 +12509,7 @@ local okNB, errNB = pcall(function()
 
     function NB.onAction()
         if not (NB.active() and NB.tool) or NB.other then return end
+        if NB.candidate then NB.confirmCandidate(); return end   -- multi-select: confirma el bloque marcado
         if NB.isCommitted() then NB.uncommit() else NB.commit() end
     end
 
@@ -12544,6 +12577,7 @@ local okNB, errNB = pcall(function()
         if NB.bar and NB.bar.Parent and NB.baseSize then pcall(function() NB.bar.Size = NB.baseSize end) end
         NB.bar = nil; NB.baseSize = nil
         NB.tool = nil; NB.other = false; NB.lastTool = nil; NB.lastCommitted = false
+        NB.clearCandidate()
         NB.updateAux()
     end
 
@@ -12660,6 +12694,24 @@ local okNB, errNB = pcall(function()
         return _tapAllowed(...)
     end
 
+    -- NOTA (MODIFICADO): con multi-select y una seleccion hecha, tocar un bloque solo lo marca (caja delgada amarilla);
+    -- el boton junto al salto (Move / Rotate / Resize) lo agrega a la seleccion, para evitar selecciones accidentales
+    local _tryTap = tryTapSelect
+    tryTapSelect = function(...)
+        NB.inTap = true
+        local ok, e = pcall(_tryTap, ...)
+        NB.inTap = false
+        if not ok then warn("[PAT NativeBar] " .. tostring(e)) end
+    end
+    selectTarget = function(realTarget)
+        if NB.inTap and realTarget and NB.active() and NB.tool ~= nil and multiSelectEnabled and targetPart ~= nil
+            and currentMode ~= "hold" and currentMode ~= "f3x" then
+            NB.setCandidate(realTarget)
+            return true
+        end
+        return _selectTarget(realTarget)
+    end
+
     createToggle("native toolbar mode (test)", true, function(v)
         NB.on = v
         if NB.layoutCard then NB.layoutCard.Visible = v end
@@ -12687,7 +12739,7 @@ local okNB, errNB = pcall(function()
         while NB.alive do
             if NB.on then
                 if not (NB.bar and NB.bar.Parent and NB.rot and NB.rot.Parent) then pcall(NB.attach) end
-                pcall(NB.layoutBar); pcall(NB.hookAux); pcall(NB.updateAux)
+                pcall(NB.layoutBar); pcall(NB.hookAux); pcall(NB.updateAux); pcall(NB.checkCandidate)
             end
             task.wait(1)
         end
