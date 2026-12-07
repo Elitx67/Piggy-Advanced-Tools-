@@ -7947,6 +7947,21 @@ local ok, err = pcall(function()
         else
             frame.Position = defaultPos
         end
+        -- NOTA (MODIFICADO): el pad siempre se queda dentro de los bordes (al cargar, al arrastrar y al cambiar la pantalla)
+        local function clampIn()
+            local sc = gscale.Scale
+            local vps = cam.ViewportSize / sc
+            local p, z = frame.Position, frame.Size
+            local fw, fh = z.X.Offset + z.X.Scale * vps.X, z.Y.Offset + z.Y.Scale * vps.Y
+            local px, py = p.X.Offset + p.X.Scale * vps.X, p.Y.Offset + p.Y.Scale * vps.Y
+            local nx = math.clamp(px, 0, math.max(0, vps.X - fw))
+            local ny = math.clamp(py, 0, math.max(0, vps.Y - fh))
+            if math.abs(nx - px) > 0.5 or math.abs(ny - py) > 0.5 or p.X.Scale ~= 0 or p.Y.Scale ~= 0 then
+                frame.Position = UDim2.fromOffset(nx, ny)
+            end
+        end
+        clampIn()
+        track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(clampIn))
         local dragging, dInput, dFrom, dOrig
         handle.InputBegan:Connect(function(input)
             local t = input.UserInputType
@@ -7960,7 +7975,7 @@ local ok, err = pcall(function()
             local d = (input.Position - dFrom) / sc
             local vps = cam.ViewportSize / sc
             local nx = math.clamp(dOrig.X.Offset + d.X, 0, math.max(0, vps.X - frame.AbsoluteSize.X / sc))
-            local ny = math.clamp(dOrig.Y.Offset + d.Y, 0, math.max(0, vps.Y - 40))
+            local ny = math.clamp(dOrig.Y.Offset + d.Y, 0, math.max(0, vps.Y - frame.AbsoluteSize.Y / sc))   -- NOTA (MODIFICADO): antes podia salir por abajo
             frame.Position = UDim2.fromOffset(nx, ny)
         end))
         track(UIS.InputEnded:Connect(function(input)
@@ -7969,9 +7984,10 @@ local ok, err = pcall(function()
                 PAT_Set.set(key, { x = frame.Position.X.Offset, y = frame.Position.Y.Offset })
             end
         end))
+        return clampIn
     end
     makeDraggable(panel, titleBar, "ncPanelPos", UDim2.fromOffset(48, 84))
-    makeDraggable(pad, pad, "ncPadPos", UDim2.new(1, -110, 0.5, -80))
+    NC.clampPad = makeDraggable(pad, pad, "ncPadPos", UDim2.new(1, -110, 0.5, -80))
 
     local minimized = false
     minBtn.MouseButton1Click:Connect(function()
@@ -7986,6 +8002,7 @@ local ok, err = pcall(function()
         toggleBtn.BackgroundColor3 = NC.flying and colorActivo or colorInactivo
         panel.Visible = false   -- NOTA (MODIFICADO): ya no hay panel; los valores estan en Ajustes
         pad.Visible = NC.enabled and NC.flying   -- NOTA (MODIFICADO): al activarlo en ajustes solo aparece el UI de subir/bajar
+        if pad.Visible and NC.clampPad then NC.clampPad() end   -- NOTA (MODIFICADO): si estaba fuera de la pantalla, vuelve adentro
         if not NC.flying then upHeld = false; downHeld = false end
     end
     toggleBtn.MouseButton1Click:Connect(function() playUISound(); if NC.enabled then toggleNoclip() end end)
@@ -9849,7 +9866,7 @@ rotateToolBtn = createTool(iconIds.rotate,activateRotate)   -- NOTA (MODIFICADO)
 scaleToolBtn = createTool(iconIds.scale,activateScale)   -- NOTA (MODIFICADO)
 
 negatePanelBtn.MouseButton1Click:Connect(function() if negateMenu.Visible then closeNegatePanel() else openNegatePanel() end end)
-createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettingsPanel() else openSettingsPanel() end end)
+settingsToolBtn = createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettingsPanel() else openSettingsPanel() end end)   -- NOTA (MODIFICADO): se guarda para moverlo en modo toolbar nativo
 
 
 -- NOTA (MODIFICADO): boton DELETE: borra todos los bloques seleccionados; con muchos bloques pregunta primero.
@@ -12127,11 +12144,13 @@ end)
 if not okF3X then warn("F3X tools failed to start: " .. tostring(errF3X)) end
 
 -- ============================================================================================
--- NOTA (MODIFICADO): PRUEBA v3 - PAT_NB: modo "toolbar de Piggy Build Mode".
---  * Inyecta ROTATE en el toolbar nativo; Move / Resize / Rotate usan tus handles (sin limite 4.5).
---  * Se activa Click Select solo: tocar bloques muestra una caja delgada y semitransparente; el boton junto
---    al salto (Move / Resize / Rotate) hace que aparezcan los handles; tocarlo otra vez los esconde.
---  * Se ocultan Move / Rotate / Scale de la barra propia (el resto de herramientas se queda).
+-- NOTA (MODIFICADO): PRUEBA v6 - PAT_NB: modo "toolbar de Piggy Build Mode".
+--  * Inyecta ROTATE en el toolbar nativo; Move / Resize / Rotate usan tus handles.
+--  * La barra propia (y su boton de mostrar / esconder) desaparece; copy se mueve abajo a la izquierda; Custom Settings
+--    y los ajustes del script pasan al block editor, a la derecha de DELETE (el toolbar nativo queda menos cargado).
+--  * Click Select automatico: sin herramienta elegida no se selecciona nada; con una elegida, tocar bloques muestra
+--    una caja delgada y el boton junto al salto hace que aparezcan los handles (tocarlo otra vez los esconde).
+--  * Con handles activos el bloque queda bloqueado: se cambia tocando otra vez la herramienta.
 --  * Con Rotate elegido se esconden los botones Rotate y Tilt del juego; con Move siguen girando 90 grados.
 --  * Sub-ajuste "Curly's game creator(pbmc) ui style": reordena clone / local-global / multi-select / mirror / grid.
 --  * Se apaga en settings: "native toolbar mode (test)".
@@ -12140,12 +12159,13 @@ do
 local okNB, errNB = pcall(function()
     local RS = Services.Replicated
     local CAS = game:GetService("ContextActionService")
-    local NB = { on = true, alive = true, tool = nil, other = false, bar = nil, rot = nil, hooks = {},
-                 auxHooks = {}, hid = false, uiApplied = false, layoutOn = true, layoutActive = false }
+    local NB = { on = true, alive = true, tool = nil, other = false, bar = nil, rot = nil, custom = nil, hooks = {},
+                 auxHooks = {}, hid = false, uiApplied = false, layoutOn = true, layoutActive = false,
+                 copyMoved = false, gearMoved = false, orig = {}, lastTool = nil, lastCommitted = false }
     PAT_NB = NB
     local UI = {}
     local STEP = 74                                   -- separacion entre botones nativos (68 + 6)
-    local ROT_ICON = "rbxassetid://98333813694680"   -- NOTA (MODIFICADO): icono con el mismo fondo que los botones del juego
+    local ROT_ICON = "rbxassetid://98333813694680"
     local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.fromRGB(255, 205, 205)
     local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
 
@@ -12180,7 +12200,7 @@ local okNB, errNB = pcall(function()
             if d:IsA("ImageLabel") and d.Name == "Move" and d.Parent:IsA("TextButton") and d.Parent.Parent:IsA("Frame") then
                 local bar, map = d.Parent.Parent, {}
                 for _, b in ipairs(bar:GetChildren()) do
-                    if b:IsA("TextButton") and b.Name ~= "PAT_RotateBtn" then
+                    if b:IsA("TextButton") and b.Name ~= "PAT_RotateBtn" and b.Name ~= "PAT_CustomBtn" then
                         local ic = b:FindFirstChildWhichIsA("ImageLabel")
                         if ic then map[ic.Name] = b end
                     end
@@ -12225,6 +12245,91 @@ local okNB, errNB = pcall(function()
         if not hide then NB.hid = false end
     end
 
+    -- ---------- botones del toolbar nativo: posicion de Rotate (a la derecha de Move) ----------
+    function NB.layoutBar()
+        local bar = NB.bar
+        if not (bar and bar.Parent and NB.baseSize) then return end
+        local function shift(pos, d) return UDim2.new(pos.X.Scale, pos.X.Offset + d, pos.Y.Scale, pos.Y.Offset) end
+        if NB.rot and NB.rot.Parent then
+            local want = shift(NB.moveBase, STEP)
+            if NB.rot.Position ~= want then NB.rot.Position = want end
+        end
+        local sz = NB.baseSize
+        local want = UDim2.new(sz.X.Scale, sz.X.Offset + STEP, sz.Y.Scale, sz.Y.Offset)
+        if bar.Size ~= want then bar.Size = want end
+    end
+
+    -- ---------- copy y ajustes del script: nuevo lugar ----------
+    function NB.copyPlace()
+        if NB.copyMoved or not (copyToolBtn and toolBar) then return end
+        for i, c in ipairs(toolBar:GetChildren()) do
+            if c:IsA("ImageButton") and c.LayoutOrder == 0 then c.LayoutOrder = i end   -- conserva el orden al devolver los botones
+        end
+        NB.copyMoved = true
+        copyToolBtn.Parent = MainUI
+    end
+    function NB.copyRestore()
+        if not NB.copyMoved then return end
+        NB.copyMoved = false
+        if copyToolBtn and toolBar then
+            copyToolBtn.AnchorPoint = Vector2.new(0, 0); copyToolBtn.Position = UDim2.new()
+            copyToolBtn.Visible = true; copyToolBtn.Parent = toolBar
+        end
+    end
+
+    -- NOTA (MODIFICADO): en el block editor, a la derecha de DELETE: Custom Settings y despues los ajustes del script
+    -- (asi el toolbar nativo no se carga)
+    function NB.gearPlace()
+        if NB.gearMoved or not (settingsToolBtn and holdToolBtn and historyCont and deleteBtn) then return end
+        NB.gearMoved = true
+        NB.gearOrig = { size = settingsToolBtn.Size, scale = settingsToolBtn.ScaleType, order = settingsToolBtn.LayoutOrder }
+        NB.holdOrig = { size = holdToolBtn.Size, scale = holdToolBtn.ScaleType, order = holdToolBtn.LayoutOrder }
+        NB.histOrig = {}
+        local sz = deleteBtn.Size.X.Offset
+        local s7 = math.max(22, math.floor((5 * sz - 8) / 7))   -- 7 botones en el ancho de 5
+        for _, ch in ipairs(historyCont:GetChildren()) do
+            if ch:IsA("GuiButton") then NB.histOrig[ch] = { size = ch.Size, order = ch.LayoutOrder } end
+        end
+        holdToolBtn.Parent = historyCont; settingsToolBtn.Parent = historyCont
+        holdToolBtn.ScaleType = Enum.ScaleType.Fit; settingsToolBtn.ScaleType = Enum.ScaleType.Fit
+        deleteBtn.LayoutOrder = 1; holdToolBtn.LayoutOrder = 2; settingsToolBtn.LayoutOrder = 3
+        local k = 3
+        for _, ch in ipairs(historyCont:GetChildren()) do
+            if ch:IsA("GuiButton") then
+                if ch ~= deleteBtn and ch ~= holdToolBtn and ch ~= settingsToolBtn then k = k + 1; ch.LayoutOrder = k end
+                ch.Size = UDim2.fromOffset(s7, s7)
+            end
+        end
+        -- Custom Settings desde el block editor: el juego pasa a modo Select y no queda ninguna herramienta nativa activa
+        NB.holdConn = holdToolBtn.MouseButton1Click:Connect(function()
+            if not NB.active() then return end
+            NB.nativeMode(SELECT)
+            NB.other = false; NB.lastTool = nil; NB.lastCommitted = false
+            NB.refresh(); NB.updateAux()
+        end)
+    end
+    function NB.gearRestore()
+        if not NB.gearMoved then return end
+        NB.gearMoved = false
+        if NB.holdConn then pcall(function() NB.holdConn:Disconnect() end); NB.holdConn = nil end
+        for ch, o in pairs(NB.histOrig or {}) do
+            if ch.Parent then ch.Size = o.size; ch.LayoutOrder = o.order end
+        end
+        NB.histOrig = nil
+        if toolBar then
+            if settingsToolBtn then
+                settingsToolBtn.Parent = toolBar
+                settingsToolBtn.LayoutOrder = NB.gearOrig and NB.gearOrig.order or 0
+                settingsToolBtn.ScaleType = NB.gearOrig and NB.gearOrig.scale or Enum.ScaleType.Stretch
+            end
+            if holdToolBtn then
+                holdToolBtn.Parent = toolBar
+                holdToolBtn.LayoutOrder = NB.holdOrig and NB.holdOrig.order or 0
+                holdToolBtn.ScaleType = NB.holdOrig and NB.holdOrig.scale or Enum.ScaleType.Fit
+            end
+        end
+    end
+
     -- ---------- reordenado de botones (sub-ajuste) ----------
     local function mkBtn(name)
         local b = Instance.new("TextButton", MainUI); b.Name = name; trackInst(b)
@@ -12244,7 +12349,6 @@ local okNB, errNB = pcall(function()
     end
 
     function NB.layout()
-        if not (NB.layoutActive and UI.multi) then return end
         local t = NB.tool
         local S, GAP, M = 57, 7, 8
         local function put(b, slot, vis)
@@ -12252,8 +12356,9 @@ local okNB, errNB = pcall(function()
             b.Position = UDim2.new(0, M + (slot - 1) * (S + GAP), 1, -M)
             b.Visible = vis
         end
+        if NB.copyMoved then put(copyToolBtn, 1, t == "move") end
+        if not (NB.layoutActive and UI.multi) then return end
         utilityBtn.Visible = false; multiSelectBtn.Visible = false
-        put(copyToolBtn, 1, t == "move")
         put(UI.util, (t == "scale") and 1 or 2, t == "move" or t == "scale")
         put(UI.multi, (t == "move") and 3 or 1, t == "move" or t == "rotate")
         local gHt = gridFrame.Size.Y.Offset
@@ -12286,12 +12391,7 @@ local okNB, errNB = pcall(function()
                 playUISound(); NB.layoutText()
             end)
         end
-        for i, c in ipairs(toolBar:GetChildren()) do
-            if c:IsA("ImageButton") and c.LayoutOrder == 0 then c.LayoutOrder = i end   -- conserva el orden al devolver el boton
-        end
         NB.layoutActive = true
-        copyToolBtn.Parent = MainUI
-        pcall(applyToolbarLayout)
         NB.layout(); NB.layoutText()
     end
 
@@ -12299,9 +12399,8 @@ local okNB, errNB = pcall(function()
         if not NB.layoutActive then return end
         NB.layoutActive = false
         for _, k in ipairs({ "multi", "util", "gridLabel" }) do if UI[k] then UI[k].Visible = false end end
-        if copyToolBtn and toolBar then copyToolBtn.Visible = true; copyToolBtn.Parent = toolBar end
         if multiSelectBtn then multiSelectBtn.Visible = true end
-        pcall(applyToolbarLayout); pcall(applyGridLayout); pcall(applyUtilityLayout)
+        pcall(applyGridLayout); pcall(applyUtilityLayout)
         pcall(updateGridUI, currentMode ~= "scale")
     end
 
@@ -12312,7 +12411,8 @@ local okNB, errNB = pcall(function()
             local ic = NB.rot:FindFirstChild("PAT_RotateIcon")
             if ic then ic.ImageColor3 = (NB.tool == "rotate") and IC_ACTIVE or IC_BASE end
         end
-        if NB.layoutActive then NB.layout(); NB.layoutText() end
+        if NB.copyMoved or NB.layoutActive then NB.layout() end
+        if NB.layoutActive then NB.layoutText() end
     end
 
     function NB.commit()
@@ -12335,6 +12435,9 @@ local okNB, errNB = pcall(function()
         if not NB.active() then return end
         local was = NB.isCommitted()
         NB.other = false
+        if t ~= nil and currentMode == "hold" then
+            pcall(clearH, true); currentMode = "select"   -- al elegir una herramienta nativa se sale de Custom Settings
+        end
         if t == nil then
             -- None (se abre el toolbar): se recuerda la herramienta y si tenia handles
             if NB.tool ~= nil then NB.lastTool = NB.tool; NB.lastCommitted = was end
@@ -12411,8 +12514,8 @@ local okNB, errNB = pcall(function()
         NB.prevTap = tapToSelectEnabled
         tapToSelectEnabled = true
         if PAT_TapSet then pcall(PAT_TapSet, true) end
-        for _, b in ipairs({ moveToolBtn, rotateToolBtn, scaleToolBtn }) do if b then b.Visible = false end end
-        pcall(applyToolbarLayout)
+        toolBar.Visible = false; toggleBtn.Visible = false      -- la barra propia desaparece
+        NB.copyPlace(); NB.gearPlace()
         pcall(enterSelectMode)
         if NB.layoutOn then NB.layoutApply() end
         NB.refresh()
@@ -12422,9 +12525,10 @@ local okNB, errNB = pcall(function()
         if not NB.uiApplied then return end
         NB.uiApplied = false
         NB.layoutRestore()
+        NB.copyRestore(); NB.gearRestore()
+        toolBar.Visible = true; toggleBtn.Visible = true
         tapToSelectEnabled = NB.prevTap and true or false
         if PAT_TapSet then pcall(PAT_TapSet, tapToSelectEnabled) end
-        for _, b in ipairs({ moveToolBtn, rotateToolBtn, scaleToolBtn }) do if b then b.Visible = true end end
         pcall(applyToolbarLayout)
         outline.Transparency = 0; outline.LineThickness = outlineThickness
         pcall(clearH, true)
@@ -12449,20 +12553,22 @@ local okNB, errNB = pcall(function()
         NB.detach()
         NB.baseSize = bar.Size
         local src = map.Move
+        NB.moveBase = src.Position
+
+        -- ROTATE: el icono ocupa todo el boton (un solo fondo)
         local b = src:Clone(); b.Name = "PAT_RotateBtn"
         b.BackgroundTransparency = 1
         local ic = b:FindFirstChildWhichIsA("ImageLabel")
         if ic then
-            -- NOTA (MODIFICADO): el icono ocupa todo el boton (un solo fondo) y no se tine
             ic.Name = "PAT_RotateIcon"; ic.Image = ROT_ICON
             ic.ImageRectOffset = Vector2.new(0, 0); ic.ImageRectSize = Vector2.new(0, 0); ic.ScaleType = Enum.ScaleType.Stretch
             ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5); ic.Size = UDim2.fromScale(1, 1)
             ic.BackgroundTransparency = 1; ic.ImageColor3 = IC_BASE
         end
-        b.Position = UDim2.new(src.Position.X.Scale, src.Position.X.Offset + STEP, src.Position.Y.Scale, src.Position.Y.Offset)
         b.Parent = bar
-        bar.Size = UDim2.new(bar.Size.X.Scale, bar.Size.X.Offset + STEP, bar.Size.Y.Scale, bar.Size.Y.Offset)
+
         NB.bar, NB.rot = bar, b
+        NB.layoutBar()
         -- igual que los botones nativos: aviso, cambio de modo y el toolbar se esconde
         NB.hooks[#NB.hooks + 1] = b.Activated:Connect(function()
             playUISound()
@@ -12531,7 +12637,7 @@ local okNB, errNB = pcall(function()
         return r
     end
 
-    -- bloque tocado: sin handles hasta usar el boton de accion; con handles activos, el bloque nuevo los recibe
+    -- bloque tocado: sin handles hasta usar el boton de accion; con handles activos, el bloque nuevo (multi-select) los recibe
     local _refreshTool = refreshActiveTool
     refreshActiveTool = function(...)
         if NB.active() and currentMode ~= "hold" and currentMode ~= "f3x" then
@@ -12544,13 +12650,12 @@ local okNB, errNB = pcall(function()
         return _refreshTool(...)
     end
 
-    -- Click Select permanente: tocar un bloque lo selecciona (sin handles activos)
+    -- Click Select permanente, pero solo con una herramienta elegida: sin herramienta no se selecciona nada
     local _tapAllowed = tapSelectAllowed
     tapSelectAllowed = function(...)
-        if NB.active() and currentMode ~= "hold" and currentMode ~= "f3x" then
-            if NB.other then return false end
-            if currentMode == "None" then currentMode = "select" end
-            -- con handles activos el bloque queda bloqueado: solo cambia al tocar otra vez la herramienta (o con multi-select)
+        if NB.active() and (currentMode == "select" or currentMode == "None") and not negateMode then
+            if NB.other or NB.tool == nil then return false end
+            currentMode = "select"
         end
         return _tapAllowed(...)
     end
@@ -12582,7 +12687,7 @@ local okNB, errNB = pcall(function()
         while NB.alive do
             if NB.on then
                 if not (NB.bar and NB.bar.Parent and NB.rot and NB.rot.Parent) then pcall(NB.attach) end
-                pcall(NB.hookAux); pcall(NB.updateAux)
+                pcall(NB.layoutBar); pcall(NB.hookAux); pcall(NB.updateAux)
             end
             task.wait(1)
         end
