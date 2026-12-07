@@ -1345,7 +1345,8 @@ end
 
 local sphereWasVisible = false
 track(Services.Run.RenderStepped:Connect(function()
-    local visible=(currentMode=="scale" or currentMode=="mirrorCopy") and targetPart~=nil and targetPart.Parent~=nil and not isBarHidden
+    -- NOTA (MODIFICADO): los handles de resize solo se esconden con el toolbar cerrado si "hide handles on close" esta activo
+    local visible=(currentMode=="scale" or currentMode=="mirrorCopy") and targetPart~=nil and targetPart.Parent~=nil and not (isBarHidden and hideHandlesOnClose)
     if not visible then
         if sphereWasVisible then
             sphereWasVisible = false
@@ -2231,8 +2232,23 @@ remoteBtn.MouseButton1Click:Connect(function()
     playUISound()
     if PAT_Remote and PAT_Remote.setEnabled then PAT_Remote.setEnabled(not PAT_Remote.enabled) end
 end)
-do -- 6 botones deben caber en el ancho del panel
-    local fit = math.floor((infoW - 5*4 - 8) / 6)
+-- NOTA (MODIFICADO): boton F3X (abre/cierra el panel de herramientas estilo F3X, ver PAT_F3X al final del script).
+f3xEditorBtn = Instance.new("ImageButton", topToolRow)
+f3xEditorBtn.Name = "PAT_F3XBtn"
+f3xEditorBtn.Size = UDim2.fromOffset(ttRowH, ttRowH)
+f3xEditorBtn.BackgroundColor3 = toolColors.cards
+f3xEditorBtn.Image = ""
+f3xEditorBtn.BorderSizePixel = 0
+Instance.new("UICorner", f3xEditorBtn).CornerRadius = UDim.new(0,10)
+do
+    local fl = Instance.new("TextLabel", f3xEditorBtn)
+    fl.BackgroundTransparency = 1; fl.Size = UDim2.new(1,0,1,0); fl.Text = "F3X"
+    fl.Font = Enum.Font.GothamBlack; fl.TextScaled = true; fl.TextColor3 = TEXT_COLOR
+    local pad = Instance.new("UIPadding", fl)
+    pad.PaddingLeft = UDim.new(0.12,0); pad.PaddingRight = UDim.new(0.12,0); pad.PaddingTop = UDim.new(0.28,0); pad.PaddingBottom = UDim.new(0.28,0)
+end
+do -- NOTA (MODIFICADO): ahora son 7 botones y deben caber en el ancho del panel
+    local fit = math.floor((infoW - 6*4 - 8) / 7)
     local sz = math.max(28, math.min(ttRowH, fit))
     for _, ch in ipairs(topToolRow:GetChildren()) do
         if ch:IsA("GuiButton") then ch.Size = UDim2.fromOffset(sz, sz) end
@@ -7136,7 +7152,11 @@ toggleBtn.Font=Enum.Font.GothamBold
 Instance.new("UICorner",toggleBtn).CornerRadius=UDim.new(0,8)
 
 function applyToolbarLayout()
-    local vps=getViewport(); local margin=getScreenMargin(); local btnCount=7
+    local vps=getViewport(); local margin=getScreenMargin()
+    -- NOTA (MODIFICADO): cuenta solo los botones visibles (en modo toolbar nativo se ocultan move / rotate / scale)
+    local btnCount=0
+    for _,c in ipairs(toolBar:GetChildren()) do if c:IsA("ImageButton") and c.Visible then btnCount=btnCount+1 end end
+    if btnCount<1 then btnCount=7 end
     local lift=getBarLift(); local pad=IS_MOBILE and 5 or 8
     local btnSize,barW,barH
     if toolbarEdge=="bottom" or toolbarEdge=="top" then
@@ -7560,6 +7580,8 @@ function createToggle(txt,val,cb)
     local function updateBtns() btnOn.BackgroundColor3=val and colorActivo or colorInactivo; btnOff.BackgroundColor3=(not val) and colorActivo or colorInactivo end
     btnOn.MouseButton1Click:Connect(function() if not val then val=true; updateBtns(); playUISound(); cb(val); PAT_Set.set("t:"..txt,val) end end)
     btnOff.MouseButton1Click:Connect(function() if val then val=false; updateBtns(); playUISound(); cb(val); PAT_Set.set("t:"..txt,val) end end); updateBtns()
+    -- NOTA (MODIFICADO): devuelve la tarjeta y un setter visual (no llama al callback ni guarda el ajuste)
+    return card, function(v) val = v and true or false; updateBtns() end
 end
 
 do
@@ -8560,7 +8582,8 @@ end
 createNumberSetting("fly noclip: move speed", function() return (PAT_NC.getSpeeds and select(1,PAT_NC.getSpeeds())) or 50 end, function(v) if PAT_NC.setSpeeds then PAT_NC.setSpeeds(v,nil) end end)
 createNumberSetting("fly noclip: up / down speed", function() return (PAT_NC.getSpeeds and select(2,PAT_NC.getSpeeds())) or 50 end, function(v) if PAT_NC.setSpeeds then PAT_NC.setSpeeds(nil,v) end end)
 createToggle("remote control",PAT_Remote.enabled,function(v) if PAT_Remote and PAT_Remote.setEnabled then PAT_Remote.setEnabled(v) end end)
-createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)
+-- NOTA (MODIFICADO): se guarda el setter visual para que el modo toolbar nativo pueda activar Click Select
+PAT_TapCard, PAT_TapSet = createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)   -- global: el archivo ya esta cerca del limite de locales
 createToggle("hide handles on close",hideHandlesOnClose,function(v) hideHandlesOnClose=v end)
 createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
 createToggle("show block name (with coordinates)",false,function(v) showBlockName=v end)
@@ -9248,6 +9271,12 @@ end
 
 function refreshActiveTool()
     if currentMode=="hold" then return end   -- NOTA (MODIFICADO): Hold se queda en su modo
+    -- NOTA (MODIFICADO): con el panel F3X abierto, la herramienta F3X elegida decide que handle se muestra
+    if currentMode=="f3x" then return end
+    if (currentMode=="select" or currentMode=="None") and PAT_F3X and PAT_F3X.pick then
+        local f3xFn = PAT_F3X.pick()
+        if f3xFn then f3xFn(); return end
+    end
     if currentMode=="rotate" then activateRotate() else activateMove() end
 end
 
@@ -9275,6 +9304,7 @@ end
 function tapSelectAllowed()
     if not tapToSelectEnabled or negateMode or isDragging then return false end
     if currentMode=="select" or currentMode=="hold" then return true end   -- NOTA (MODIFICADO)
+    if currentMode=="f3x" and PAT_F3X and PAT_F3X.selectOnTap then return true end   -- NOTA (MODIFICADO): herramientas F3X que actuan sobre la seleccion
     return multiSelectEnabled and (currentMode=="move" or currentMode=="rotate")
 end
 
@@ -9356,7 +9386,7 @@ track(Services.UserInput.InputBegan:Connect(function(input,processed)
     end
 end))
 
-createTool(iconIds.move,activateMove)
+moveToolBtn = createTool(iconIds.move,activateMove)   -- NOTA (MODIFICADO): se guarda para poder ocultarlo en modo toolbar nativo
 
 copyToolBtn = createTool(iconIds.copy, function()
     if #selectedObjects==0 then return end
@@ -9814,8 +9844,8 @@ end
 holdToolBtn = createTool("112824639142204", activateHold)
 holdToolBtn.Name = "PAT_CustomSettingsBtn"
 holdToolBtn.ScaleType = Enum.ScaleType.Fit   -- NOTA (MODIFICADO): sin contorno morado en el boton (el contorno morado solo es el de la seleccion)
-createTool(iconIds.rotate,activateRotate)
-createTool(iconIds.scale,activateScale)
+rotateToolBtn = createTool(iconIds.rotate,activateRotate)   -- NOTA (MODIFICADO)
+scaleToolBtn = createTool(iconIds.scale,activateScale)   -- NOTA (MODIFICADO)
 
 negatePanelBtn.MouseButton1Click:Connect(function() if negateMenu.Visible then closeNegatePanel() else openNegatePanel() end end)
 createTool(iconIds.settings,function() if settingsFrame.Visible then closeSettingsPanel() else openSettingsPanel() end end)
@@ -11339,4 +11369,1217 @@ local okHold, errHold = pcall(function()
     PAT_Hold.refresh = function() pending = {} end
 end)
 if not okHold then warn("Custom settings tool failed to start: " .. tostring(errHold)) end
+end
+
+-- ===================================================================================================
+-- NOTA (MODIFICADO): F3X Tools (PAT_F3X). Panel estilo F3X dentro del Object Editor (boton "F3X").
+-- Usa los MISMOS handles de siempre (ArrowDragger / RotateDraggerV2 / esferas de escala) y solo los remotos del juego:
+-- PlaceBlock, CommitMove, CommitResize, UpdateBlockSettings, FillBlock, DestroyBlock. Lo que el juego no soporta se avisa.
+-- ===================================================================================================
+PAT_F3X = { open = false, tool = nil, selectOnTap = false, color = nil, recents = {}, material = Enum.Material.Plastic, part = "Block" }
+okF3X, errF3X = pcall(function()
+local X = PAT_F3X
+local UIS = Services.UserInput
+local CELL = IS_MOBILE and 36 or 40
+local PW = IS_MOBILE and 250 or 270
+local BOXC = Color3.fromHex("E07273")
+
+local function mk(class, parent, props)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do o[k] = v end
+    o.Parent = parent
+    return o
+end
+local function corner(o, r) mk("UICorner", o, { CornerRadius = UDim.new(0, r or 6) }); return o end
+local function lbl(parent, text, props)
+    local p = { BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = IS_MOBILE and 11 or 12,
+        TextColor3 = TEXT_COLOR, Text = text, TextXAlignment = Enum.TextXAlignment.Left }
+    for k, v in pairs(props or {}) do p[k] = v end
+    return mk("TextLabel", parent, p)
+end
+local function fmt(n) return tostring(math.floor((n or 0) * 1000 + 0.5) / 1000) end
+local function cpOf(inst)
+    if inst:IsA("BasePart") then return inst end
+    return inst:FindFirstChild("ColorPart", true) or inst:FindFirstChildWhichIsA("BasePart", true)
+end
+
+-- ============================== ventana ==============================
+local win = mk("Frame", MainUI, { Name = "PAT_F3X", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.XY,
+    Size = UDim2.fromOffset(0, 0), AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Visible = false, ZIndex = 6 })
+trackInst(win)
+mk("UIListLayout", win, { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) })
+
+local head = mk("Frame", win, { LayoutOrder = 1, Size = UDim2.fromOffset(PW + 6 + 2 * CELL + 10, 26),
+    BackgroundColor3 = toolColors.cards, BorderSizePixel = 0 })
+corner(head, 8)
+lbl(head, "F3X TOOLS  (drag to move)", { Size = UDim2.new(1, -40, 1, 0), Position = UDim2.fromOffset(10, 0), Font = Enum.Font.GothamBlack, TextSize = 12 })
+local closeB = mk("TextButton", head, { Size = UDim2.fromOffset(24, 20), Position = UDim2.new(1, -28, 0.5, -10),
+    BackgroundColor3 = colorClose, Text = "X", Font = Enum.Font.GothamBlack, TextSize = 12, TextColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0 })
+corner(closeB, 6)
+
+local content = mk("Frame", win, { LayoutOrder = 2, BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.XY, Size = UDim2.fromOffset(0, 0) })
+mk("UIListLayout", content, { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6), VerticalAlignment = Enum.VerticalAlignment.Top })
+
+local panel = mk("Frame", content, { LayoutOrder = 1, Size = UDim2.fromOffset(PW, 0), AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundColor3 = toolColors.inner, BorderSizePixel = 0 })
+corner(panel, 8)
+mk("UIListLayout", panel, { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) })
+local topLine = mk("Frame", panel, { LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 3), BorderSizePixel = 0 })
+local ph = mk("Frame", panel, { LayoutOrder = 2, Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1 })
+local ptitle = lbl(ph, "", { Size = UDim2.new(1, -80, 1, 0), Position = UDim2.fromOffset(8, 0), Font = Enum.Font.GothamBlack, TextSize = 12 })
+local helpB = mk("TextButton", ph, { Size = UDim2.fromOffset(20, 20), Position = UDim2.new(1, -66, 0.5, -10), BackgroundColor3 = colorInactivo,
+    Text = "?", Font = Enum.Font.GothamBlack, TextSize = 12, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+corner(helpB, 10)
+lbl(ph, "F3X", { Size = UDim2.fromOffset(34, 26), Position = UDim2.new(1, -40, 0, 0), Font = Enum.Font.GothamBlack, TextSize = 14, TextXAlignment = Enum.TextXAlignment.Right })
+local body = mk("Frame", panel, { LayoutOrder = 3, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1 })
+mk("UIListLayout", body, { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) })
+mk("UIPadding", body, { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 6) })
+local botLine = mk("Frame", panel, { LayoutOrder = 4, Size = UDim2.new(1, 0, 0, 3), BorderSizePixel = 0 })
+
+local dock = mk("Frame", content, { LayoutOrder = 2, Size = UDim2.fromOffset(2 * CELL + 10, 0), AutomaticSize = Enum.AutomaticSize.Y,
+    BackgroundColor3 = toolColors.cards, BorderSizePixel = 0 })
+corner(dock, 8)
+mk("UIListLayout", dock, { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4), HorizontalAlignment = Enum.HorizontalAlignment.Center })
+mk("UIPadding", dock, { PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 4) })
+local toolScroll = mk("ScrollingFrame", dock, { LayoutOrder = 1, Size = UDim2.fromOffset(2 * CELL + 4, CELL * 5 + 4), BackgroundTransparency = 1,
+    BorderSizePixel = 0, ScrollBarThickness = 3, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ScrollingDirection = Enum.ScrollingDirection.Y })
+mk("UIGridLayout", toolScroll, { CellSize = UDim2.fromOffset(CELL - 2, CELL - 2), CellPadding = UDim2.fromOffset(2, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+local actF = mk("Frame", dock, { LayoutOrder = 2, Size = UDim2.fromOffset(2 * CELL + 4, 3 * CELL), BackgroundTransparency = 1 })
+mk("UIGridLayout", actF, { CellSize = UDim2.fromOffset(CELL - 2, CELL - 2), CellPadding = UDim2.fromOffset(2, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+
+-- arrastrar la ventana por la barra superior
+do
+    local dragging, startIn, startPos = false, nil, nil
+    head.InputBegan:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+            dragging = true; startIn = i.Position; startPos = win.Position
+        end
+    end)
+    track(UIS.InputChanged:Connect(function(i)
+        if not dragging then return end
+        if i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch then
+            local s = (uiScale and uiScale.Scale) or 1
+            local d = (i.Position - startIn) / s
+            win.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end))
+    track(UIS.InputEnded:Connect(function(i)
+        if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+    end))
+end
+
+-- ============================== helpers de UI ==============================
+X.ord = 0
+function X.row(parent, label, h)
+    X.ord = X.ord + 1
+    h = h or 28
+    local r = mk("Frame", parent, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, h), BackgroundTransparency = 1 })
+    lbl(r, label, { Size = UDim2.fromOffset(78, h) })
+    local c = mk("Frame", r, { Position = UDim2.fromOffset(80, 0), Size = UDim2.new(1, -80, 1, 0), BackgroundTransparency = 1 })
+    return c, r
+end
+function X.seg(parent, label, opts, cur, cb)
+    local c = X.row(parent, label)
+    local btns = {}
+    local function paintAll(sel)
+        for name, b in pairs(btns) do b.BackgroundColor3 = (name == sel) and colorActivo or colorInactivo end
+    end
+    for i, o in ipairs(opts) do
+        local b = mk("TextButton", c, { Size = UDim2.new(1 / #opts, -3, 1, -2), Position = UDim2.new((i - 1) / #opts, 0, 0, 1), Text = o,
+            Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+        corner(b, 5); btns[o] = b
+        b.MouseButton1Click:Connect(function() playUISound(); paintAll(o); cb(o) end)
+    end
+    paintAll(cur)
+    return paintAll
+end
+function X.box(c, text, cb)
+    local t = mk("TextBox", c, { Size = UDim2.new(1, -2, 1, -4), Position = UDim2.fromOffset(1, 2), BackgroundColor3 = BOXC, Text = text or "",
+        Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT_COLOR, ClearTextOnFocus = false, BorderSizePixel = 0, ClipsDescendants = true })
+    corner(t, 5)
+    t.FocusLost:Connect(function() cb(t.Text, t) end)
+    return t
+end
+function X.xyz(parent, label, cb)
+    local c = X.row(parent, label)
+    local boxes = {}
+    for i = 1, 3 do
+        local holder = mk("Frame", c, { Size = UDim2.new(1 / 3, -2, 1, 0), Position = UDim2.new((i - 1) / 3, 1, 0, 0), BackgroundTransparency = 1 })
+        boxes[i] = X.box(holder, "0", function(txt) local n = tonumber(txt); if n then cb(i, n) end end)
+    end
+    return boxes
+end
+function X.incBox(parent, mode)
+    local c = X.row(parent, "Increment")
+    local t = X.box(c, (currentMode == mode) and snapInput.Text or snapMemory[mode], function(txt, box)
+        local n = tonumber(txt)
+        if n and n > 0 then
+            snapMemory[mode] = tostring(n)
+            if currentMode == mode then snapInput.Text = tostring(n) end
+            if type(PAT_Set.data.snap) ~= "table" then PAT_Set.data.snap = {} end
+            PAT_Set.data.snap[mode] = n; PAT_Set.save()
+        else
+            box.Text = snapMemory[mode]
+        end
+    end)
+    return t
+end
+function X.footer(parent)
+    X.ord = X.ord + 1
+    X.foot = lbl(parent, "", { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 14), TextXAlignment = Enum.TextXAlignment.Right, TextSize = 10 })
+end
+function X.tip(parent, text)
+    X.ord = X.ord + 1
+    return lbl(parent, text, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, TextWrapped = true, TextSize = 10 })
+end
+function X.btn(parent, text, cb, w)
+    X.ord = X.ord + 1
+    local b = mk("TextButton", parent, { LayoutOrder = X.ord, Size = UDim2.new(w or 1, 0, 0, 28), BackgroundColor3 = colorActivo, Text = text,
+        Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+    corner(b, 6)
+    b.MouseButton1Click:Connect(function() playUISound(); cb(b) end)
+    return b
+end
+function X.drop(parent, label, items, cur, cb)
+    local c = X.row(parent, label)
+    local b = mk("TextButton", c, { Size = UDim2.new(1, -2, 1, -2), Position = UDim2.fromOffset(1, 1), BackgroundColor3 = BOXC, Text = tostring(cur) .. "  v",
+        Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+    corner(b, 5)
+    X.ord = X.ord + 1
+    local list = mk("ScrollingFrame", parent, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, math.min(#items, 5) * 24), BackgroundColor3 = toolColors.settingsBG,
+        BorderSizePixel = 0, Visible = false, CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 4 })
+    corner(list, 6)
+    mk("UIListLayout", list, { SortOrder = Enum.SortOrder.LayoutOrder })
+    for i, it in ipairs(items) do
+        local ib = mk("TextButton", list, { LayoutOrder = i, Size = UDim2.new(1, 0, 0, 24), BackgroundTransparency = 1, Text = it,
+            Font = Enum.Font.GothamBold, TextSize = 11, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+        ib.MouseButton1Click:Connect(function()
+            playUISound(); b.Text = it .. "  v"; list.Visible = false; cb(it)
+        end)
+    end
+    b.MouseButton1Click:Connect(function() playUISound(); list.Visible = not list.Visible end)
+    return b
+end
+
+-- ============================== logica sobre bloques ==============================
+function X.blocks()
+    pcall(pruneSelection)
+    local out, seen = {}, {}
+    for _, o in ipairs(selectedObjects) do
+        local c = getBlockInfo(o) or o
+        if c and c.Parent and not seen[c] then seen[c] = true; out[#out + 1] = c end
+    end
+    return out
+end
+function X.center()
+    if #selectedObjects == 0 or not targetPart or not targetPart.Parent then return nil end
+    if #selectedObjects == 1 then
+        local cf = getBoundsOf(selectedObjects[1])
+        return cf and cf.Position or nil
+    end
+    return proxyPart.Position
+end
+
+-- pintar / material con FillBlock (mismos intentos que el historial, se recuerda el que funciona)
+function X.fillOne(cont, col, mat)
+    local fns = getFunctions()
+    local fb = fns and fns:FindFirstChild("FillBlock")
+    if not fb then return false end
+    local function okNow() local cp = cpOf(cont); return cp and cp.BrickColor == col and cp.Material == mat end
+    if okNow() then return true end
+    local tries = {
+        function() return fb:InvokeServer(cont, col, mat) end,
+        function() return fb:InvokeServer(cont, col) end,
+        function() return fb:InvokeServer({ cont }, col, mat) end,
+        function() return fb:InvokeServer(col, mat, cont) end,
+    }
+    local order = {}
+    if X.fillIdx then order[1] = X.fillIdx end
+    for i = 1, #tries do if i ~= X.fillIdx then order[#order + 1] = i end end
+    for _, i in ipairs(order) do
+        pcall(tries[i])
+        local t0 = tick()
+        while not okNow() and tick() - t0 < 0.6 do task.wait(0.05) end
+        if okNow() then X.fillIdx = i; return true end
+    end
+    return false
+end
+function X.paintList(list, col, mat)
+    if #list == 0 then showToast("Select a block first", colorInactivo); return end
+    if X.busy then return end
+    X.busy = true
+    task.spawn(function()
+        local okN, bad = 0, 0
+        for _, cont in ipairs(list) do
+            if cont and cont.Parent then
+                local cp = cpOf(cont)
+                if cp then
+                    if X.fillOne(cont, col or cp.BrickColor, mat or cp.Material) then okN = okN + 1 else bad = bad + 1 end
+                end
+            end
+        end
+        X.busy = false
+        if okN > 0 then showToast("Painted " .. okN .. " block(s)" .. (bad > 0 and (" (" .. bad .. " failed)") or ""), colorActivo)
+        else showToast("The server did not accept the paint", colorEliminarCard) end
+    end)
+end
+
+-- ajustes por UpdateBlockSettings (Configuration del bloque), solo si el bloque tiene ese ajuste
+local function convVal(v, val)
+    if v:IsA("BoolValue") then if type(val) == "boolean" then return val end; return nil end
+    if v:IsA("StringValue") then return tostring(val) end
+    if v:IsA("NumberValue") or v:IsA("IntValue") then return tonumber(val) end
+    return nil
+end
+function X.setCfg(patterns, value, label)
+    local blocks = X.blocks()
+    if #blocks == 0 then showToast("Select a block first", colorInactivo); return end
+    local fns = getFunctions()
+    local ubs = fns and fns:FindFirstChild("UpdateBlockSettings")
+    if not ubs then showToast("UpdateBlockSettings remote not found", colorEliminarCard); return end
+    task.spawn(function()
+        local found, applied = 0, 0
+        for _, c in ipairs(blocks) do
+            local conf = c:FindFirstChild("Configuration")
+            if conf then
+                for _, v in ipairs(conf:GetChildren()) do
+                    if v:IsA("ValueBase") then
+                        local nl = string.lower(v.Name)
+                        for _, p in ipairs(patterns) do
+                            if string.find(nl, p, 1, true) then
+                                local val = convVal(v, value)
+                                if val ~= nil then
+                                    found = found + 1
+                                    pcall(function() ubs:InvokeServer(c, { [v.Name] = val }) end)
+                                    local t0 = tick()
+                                    while v.Parent and v.Value ~= val and tick() - t0 < 0.6 do task.wait(0.05) end
+                                    if v.Value == val then applied = applied + 1 end
+                                end
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+        if found == 0 then showToast("This block has no " .. label .. " setting", colorInactivo)
+        elseif applied > 0 then showToast(label .. ": applied to " .. applied .. " setting(s)", colorActivo)
+        else showToast(label .. ": the server did not accept it", colorEliminarCard) end
+    end)
+end
+
+-- bloques nuevos (PlaceBlock + CommitMove), mismas rutas que el clonado
+function X.templates()
+    if X.tplNames then return X.tplNames end
+    local names, seen = {}, {}
+    local blocks = Services.Replicated:FindFirstChild("Blocks")
+    if blocks then
+        for _, cat in ipairs(blocks:GetChildren()) do
+            for _, h in ipairs(cat:GetChildren()) do
+                local t = h:FindFirstChild(h.Name)
+                if t and t:IsA("Model") and not seen[h.Name] then seen[h.Name] = true; names[#names + 1] = h.Name end
+            end
+        end
+    end
+    table.sort(names)
+    if #names == 0 then names = { "Block" } end
+    X.tplNames = names
+    return names
+end
+function X.place(res)
+    if X.busy then return end
+    local name = X.part or "Block"
+    local tpl = PAT_Clone.findTemplate(name)
+    local fns = getFunctions()
+    local place = fns and fns:FindFirstChild("PlaceBlock")
+    local move = fns and fns:FindFirstChild("CommitMove")
+    if not (tpl and place and move) then showToast("New Part: block or remotes not found", colorEliminarCard); return end
+    X.busy = true
+    task.spawn(function()
+        local _, sz = getBoundsOf(tpl)
+        local n = res.Normal
+        local half = (math.abs(n.X) * sz.X + math.abs(n.Y) * sz.Y + math.abs(n.Z) * sz.Z) / 2
+        local want = CFrame.new(res.Position + n * half)
+        local ctx = { place = place, claimed = {}, sources = {} }
+        local spec = { name = name, tpl = tpl, color = X.color or BrickColor.new("Medium stone grey"), material = X.material or Enum.Material.Plastic }
+        local inst = PAT_Clone.place(spec, want, ctx)
+        if inst then
+            local need, t0 = #PAT_Clone.basePartList(tpl), tick()
+            while #PAT_Clone.basePartList(inst) < need and tick() - t0 < 1.5 do task.wait(0.03) end
+            local ok2, tgt = pcall(function()
+                local vc = getBoundsOf(inst)
+                local ref = PAT_Clone.refCF(inst, name)
+                return want * vc:ToObjectSpace(ref)
+            end)
+            if not ok2 then tgt = want end
+            pcall(function() move:InvokeServer(inst, tgt) end)
+            if PAT_Hist and PAT_Hist.pushCreate then pcall(PAT_Hist.pushCreate, { inst }) end
+            showToast("Placed " .. name, colorActivo)
+        else
+            showToast("The server did not place the block", colorEliminarCard)
+        end
+        X.busy = false
+    end)
+end
+
+-- acciones de la barra inferior
+function X.select()
+    playUISound()
+    if not tapToSelectEnabled then
+        local center = Vector2.new(cam.ViewportSize.X / 2, cam.ViewportSize.Y / 2)
+        local unitRay = cam:ViewportPointToRay(center.X, center.Y)
+        local params = RaycastParams.new()
+        params.FilterDescendantsInstances = { lp.Character, proxyPart, rotateProxy, negateProxy, globalMoveProxy }
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local result = workspace:Raycast(unitRay.Origin, unitRay.Direction * 1000, params)
+        if result and result.Instance and isSelectableHit(result.Instance) then
+            if not selectTarget(getRealTarget(result.Instance)) then clearH(true) end
+        elseif not multiSelectEnabled then clearH(true) end
+    else
+        if X.tool == "paint" or X.tool == "material" or X.tool == "newpart" then
+            showToast("Tap a block to use this tool, or switch tool to select blocks", colorInactivo); return
+        end
+        if currentMode ~= "f3x" then enterSelectMode() end
+        showToast("Tap a block to select it", colorInactivo)
+    end
+end
+function X.clone()
+    if #selectedObjects == 0 then showToast("Select a block first", colorInactivo); return end
+    playUISound()
+    local items, seen = {}, {}
+    for _, obj in ipairs(selectedObjects) do
+        local spec = PAT_Clone.readSpec(obj)
+        if spec and not seen[spec.src] then seen[spec.src] = true; items[#items + 1] = { spec = spec, cf = spec.ref } end
+    end
+    if #items == 0 then return end
+    task.spawn(function()
+        beginUndoGroup()
+        local newBlocks = PAT_Clone.run(items)
+        endUndoGroup()
+        if autoSelectAfterCopy and #newBlocks > 0 then
+            selectedObjects = newBlocks; targetPart = newBlocks[1]; updateProxy(); updatePanel()
+        end
+    end)
+end
+
+-- ============================== paneles por herramienta ==============================
+local MATERIALS = { "Plastic", "SmoothPlastic", "Neon", "Wood", "WoodPlanks", "Marble", "Slate", "Concrete", "Granite", "Brick", "Pebble",
+    "Cobblestone", "CorrodedMetal", "DiamondPlate", "Foil", "Metal", "Grass", "Ice", "Sand", "Fabric", "Glass", "ForceField" }
+local B = {}
+
+B.move = function(b)
+    X.seg(b, "Axes", { "GLOBAL", "LOCAL" }, useGlobalSpace and "GLOBAL" or "LOCAL", function(v)
+        useGlobalSpace = (v == "GLOBAL")
+        if utilityBtn and currentMode == "move" then utilityBtn.Text = useGlobalSpace and "mode: global" or "mode: local" end
+    end)
+    local inc = X.incBox(b, "move")
+    local pos = X.xyz(b, "Position", function(i, v)
+        local c = X.center(); if not c then return end
+        local nv = { c.X, c.Y, c.Z }; nv[i] = v
+        local d = Vector3.new(nv[1], nv[2], nv[3]) - c
+        saveState()
+        for _, o in ipairs(selectedObjects) do
+            pcall(function() o:PivotTo(o:GetPivot() + d); syncFilter(o); forceUpdate(o, "move") end)
+        end
+        proxyDirty = true; updateProxy(); updatePanel()
+    end)
+    X.footer(b)
+    X.live = function()
+        if not inc:IsFocused() then inc.Text = (currentMode == "move") and snapInput.Text or snapMemory.move end
+        local c = X.center()
+        local a = c and { c.X, c.Y, c.Z } or nil
+        for i, bx in ipairs(pos) do if not bx:IsFocused() then bx.Text = a and fmt(a[i]) or "" end end
+        if isDragging and not X.dragOn then X.dragOn = true; X.mvStart = c end
+        if not isDragging then X.dragOn = false end
+        X.foot.Text = "moved " .. fmt((X.mvStart and c) and (c - X.mvStart).Magnitude or 0) .. " studs"
+    end
+end
+
+B.scale = function(b)
+    X.seg(b, "Directions", { "NORMAL", "BOTH" }, isMirrorOn and "BOTH" or "NORMAL", function(v)
+        isMirrorOn = (v == "BOTH")
+        if utilityBtn and currentMode == "scale" then utilityBtn.Text = isMirrorOn and "mirror: on" or "mirror: off" end
+    end)
+    local inc = X.incBox(b, "scale")
+    local sz = X.xyz(b, "Size", function(i, v)
+        if not targetPart then return end
+        local s = getObjSize(targetPart)
+        local nv = { s.X, s.Y, s.Z }; nv[i] = v
+        inPos.Text = ""; inRot.Text = ""
+        inSize.Text = string.format("%f, %f, %f", nv[1], nv[2], nv[3])
+        applyManual()
+    end)
+    X.footer(b)
+    X.live = function()
+        if not inc:IsFocused() then inc.Text = (currentMode == "scale") and snapInput.Text or snapMemory.scale end
+        local s = (targetPart and targetPart.Parent) and getObjSize(targetPart) or nil
+        local a = s and { s.X, s.Y, s.Z } or nil
+        for i, bx in ipairs(sz) do if not bx:IsFocused() then bx.Text = a and fmt(a[i]) or "" end end
+        if isDragging and not X.dragOn then X.dragOn = true; X.szStart = s end
+        if not isDragging then X.dragOn = false end
+        local d = 0
+        if X.szStart and s then d = math.abs(s.X - X.szStart.X) + math.abs(s.Y - X.szStart.Y) + math.abs(s.Z - X.szStart.Z) end
+        X.foot.Text = "resized " .. fmt(d) .. " studs"
+    end
+end
+
+B.rotate = function(b)
+    local inc = X.incBox(b, "rotate")
+    local rot = X.xyz(b, "Rotation", function(i, v)
+        if not targetPart then return end
+        local rx, ry, rz = targetPart:GetPivot():ToEulerAnglesXYZ()
+        local nv = { math.deg(rx), math.deg(ry), math.deg(rz) }; nv[i] = v
+        inPos.Text = ""; inSize.Text = ""
+        inRot.Text = string.format("%f, %f, %f", nv[1], nv[2], nv[3])
+        applyManual()
+    end)
+    X.footer(b)
+    X.live = function()
+        if not inc:IsFocused() then inc.Text = (currentMode == "rotate") and snapInput.Text or snapMemory.rotate end
+        local cf = (targetPart and targetPart.Parent) and targetPart:GetPivot() or nil
+        local a
+        if cf then local rx, ry, rz = cf:ToEulerAnglesXYZ(); a = { math.deg(rx), math.deg(ry), math.deg(rz) } end
+        for i, bx in ipairs(rot) do if not bx:IsFocused() then bx.Text = a and tostring(math.floor(a[i] + 0.5)) or "" end end
+        if isDragging and not X.dragOn then X.dragOn = true; X.rotStart = cf end
+        if not isDragging then X.dragOn = false end
+        local ang = 0
+        if X.rotStart and cf then local _, an = (X.rotStart:Inverse() * cf):ToAxisAngle(); ang = math.deg(an) end
+        X.foot.Text = "rotated " .. tostring(math.floor(ang + 0.5)) .. " degrees"
+    end
+end
+
+B.paint = function(b)
+    local c, _ = X.row(b, "Color")
+    local sw = mk("Frame", c, { Size = UDim2.fromOffset(26, 20), Position = UDim2.fromOffset(1, 4), BackgroundColor3 = X.color and X.color.Color or Color3.new(1, 1, 1), BorderSizePixel = 0 })
+    corner(sw, 4)
+    local swName = lbl(c, X.color and X.color.Name or "none", { Position = UDim2.fromOffset(32, 0), Size = UDim2.new(1, -32, 1, 0), TextSize = 10 })
+    local recentF, pickerF
+    local function pick(bc)
+        X.color = bc
+        sw.BackgroundColor3 = bc.Color; swName.Text = bc.Name
+        local r = X.recents
+        for i = #r, 1, -1 do if r[i] == bc then table.remove(r, i) end end
+        table.insert(r, 1, bc); while #r > 16 do table.remove(r) end
+        X.paintList(X.blocks(), bc, nil)
+    end
+    X.ord = X.ord + 1
+    local grid = mk("Frame", b, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 8 * 15), BackgroundTransparency = 1 })
+    mk("UIGridLayout", grid, { CellSize = UDim2.fromOffset(14, 14), CellPadding = UDim2.fromOffset(1, 1), SortOrder = Enum.SortOrder.LayoutOrder })
+    for i = 0, 127 do
+        local bc = BrickColor.palette(i)
+        local cell = mk("TextButton", grid, { LayoutOrder = i, BackgroundColor3 = bc.Color, Text = "", BorderSizePixel = 0, AutoButtonColor = false })
+        cell.MouseButton1Click:Connect(function() playUISound(); pick(bc) end)
+    end
+    X.ord = X.ord + 1
+    local bar = mk("Frame", b, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 28), BackgroundTransparency = 1 })
+    mk("UIListLayout", bar, { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 4) })
+    local function small(text, cb)
+        local s = mk("TextButton", bar, { Size = UDim2.new(1 / 3, -3, 1, 0), BackgroundColor3 = colorActivo, Text = text, Font = Enum.Font.GothamBold,
+            TextSize = 10, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+        corner(s, 6); s.MouseButton1Click:Connect(function() playUISound(); cb() end)
+    end
+    -- selector RGB
+    X.ord = X.ord + 1
+    pickerF = mk("Frame", b, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 62), BackgroundTransparency = 1, Visible = false })
+    local rgb = {}
+    for i, nm in ipairs({ "R", "G", "B" }) do
+        local h = mk("Frame", pickerF, { Size = UDim2.new(1 / 3, -3, 0, 26), Position = UDim2.new((i - 1) / 3, 0, 0, 0), BackgroundTransparency = 1 })
+        rgb[i] = X.box(h, "255", function() end)
+        rgb[i].PlaceholderText = nm
+    end
+    local useB = mk("TextButton", pickerF, { Size = UDim2.new(1, 0, 0, 28), Position = UDim2.fromOffset(0, 30), BackgroundColor3 = colorActivo, Text = "USE COLOR (nearest game color)",
+        Font = Enum.Font.GothamBold, TextSize = 10, TextColor3 = TEXT_COLOR, BorderSizePixel = 0 })
+    corner(useB, 6)
+    useB.MouseButton1Click:Connect(function()
+        playUISound()
+        local r, g, bl = tonumber(rgb[1].Text), tonumber(rgb[2].Text), tonumber(rgb[3].Text)
+        if r and g and bl then pick(BrickColor.new(Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(bl, 0, 255)))) end
+    end)
+    X.ord = X.ord + 1
+    recentF = mk("Frame", b, { LayoutOrder = X.ord, Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, Visible = false })
+    mk("UIGridLayout", recentF, { CellSize = UDim2.fromOffset(16, 16), CellPadding = UDim2.fromOffset(2, 2), SortOrder = Enum.SortOrder.LayoutOrder })
+    local function rebuildRecent()
+        for _, ch in ipairs(recentF:GetChildren()) do if ch:IsA("GuiButton") then ch:Destroy() end end
+        for i, bc in ipairs(X.recents) do
+            local cell = mk("TextButton", recentF, { LayoutOrder = i, BackgroundColor3 = bc.Color, Text = "", BorderSizePixel = 0, AutoButtonColor = false })
+            cell.MouseButton1Click:Connect(function() playUISound(); pick(bc) end)
+        end
+    end
+    small("PICKER", function() pickerF.Visible = not pickerF.Visible end)
+    small("RECENT", function() recentF.Visible = not recentF.Visible; if recentF.Visible then rebuildRecent() end end)
+    small("CLEAR", function() X.color = nil; sw.BackgroundColor3 = Color3.new(1, 1, 1); swName.Text = "none" end)
+    X.tip(b, "TIP: tap a color to paint the selection, then tap blocks to paint them.")
+end
+
+B.material = function(b)
+    X.drop(b, "Material", MATERIALS, tostring(X.material):gsub("Enum.Material.", ""), function(name)
+        X.material = Enum.Material[name]
+        X.paintList(X.blocks(), nil, X.material)
+    end)
+    local c1 = X.row(b, "Transparency")
+    X.box(c1, "0", function(txt) local n = tonumber(txt); if n then X.setCfg({ "transparen" }, math.clamp(n, 0, 1), "Transparency") end end)
+    local c2 = X.row(b, "Reflectance")
+    X.box(c2, "0", function(txt) local n = tonumber(txt); if n then X.setCfg({ "reflect" }, math.clamp(n, 0, 1), "Reflectance") end end)
+    X.seg(b, "Cast Shadow", { "ON", "OFF" }, "ON", function(v) X.setCfg({ "shadow" }, v == "ON", "Cast Shadow") end)
+    X.tip(b, "TIP: pick a material, then tap blocks to apply it. Variants and physical properties are not available in this game.")
+end
+
+B.anchor = function(b)
+    X.seg(b, "Status", { "ANCHORED", "UNANCHORED" }, "ANCHORED", function(v) X.setCfg({ "anchor" }, v == "ANCHORED", "Anchor") end)
+    X.tip(b, "TIP: select blocks first. Works only on blocks that have an Anchor setting.")
+end
+B.collision = function(b)
+    X.seg(b, "Collision", { "ON", "OFF" }, "ON", function(v) X.setCfg({ "collide", "collision" }, v == "ON", "Collision") end)
+    X.tip(b, "TIP: select blocks first. Works only on blocks that have a Collision setting.")
+end
+B.newpart = function(b)
+    X.drop(b, "Part Type", X.templates(), X.part or "Block", function(name) X.part = name end)
+    X.tip(b, "TIP: point and tap the ground or a block to place a new part (uses the selected color and material).")
+end
+B.texture = function(b)
+    local mode = "DECAL"
+    X.seg(b, "Mode", { "DECAL", "TEXTURE" }, mode, function(v) mode = v end)
+    local c = X.row(b, "Image ID")
+    local idBox = X.box(c, "", function() end)
+    X.btn(b, "APPLY IMAGE ID", function()
+        local id = string.match(idBox.Text, "%d%d%d+")
+        if not id then showToast("Type a valid image ID", colorInactivo); return end
+        X.setCfg({ "decal", "image", "textur", "picture", "icon" }, id, "Image")
+    end)
+    X.tip(b, "TIP: works only on blocks that have an image setting.")
+end
+B.sign = function(b)
+    local c = X.row(b, "Text")
+    local tb = X.box(c, "", function() end)
+    X.btn(b, "ADD TEXT", function()
+        if tb.Text == "" then showToast("Type some text first", colorInactivo); return end
+        X.setCfg({ "text", "message", "sign", "label" }, tb.Text, "Text")
+    end)
+    X.tip(b, "TIP: works only on blocks that have a text setting.")
+end
+local function na(b)
+    X.tip(b, "Not available: this game has no remote for this tool.")
+end
+for _, id in ipairs({ "surface", "mesh", "weld", "lighting", "decorate", "import" }) do B[id] = na end
+
+-- ============================== definicion y dock ==============================
+local TOOLS = {
+    { id = "move", key = "Z", name = "MOVE", acc = "FFA726", icon = iconIds.move, help = "Move the selection with the arrow handles." },
+    { id = "scale", key = "X", name = "RESIZE", acc = "FF7AA8", icon = iconIds.scale, help = "Resize with the sphere handles. BOTH resizes both sides." },
+    { id = "rotate", key = "C", name = "ROTATE", acc = "3DDC5A", icon = iconIds.rotate, help = "Rotate with the ring handles." },
+    { id = "paint", key = "V", name = "PAINT", acc = "FF3B5C", help = "Pick a color and paint the selection or tapped blocks." },
+    { id = "surface", key = "B", name = "SURFACE", acc = "B24DFF", help = "Not supported by this game." },
+    { id = "material", key = "N", name = "MATERIAL", acc = "A63CFF", help = "Change the material of the selection or tapped blocks." },
+    { id = "anchor", key = "M", name = "ANCHOR", acc = "FFE0E6", help = "Anchor or unanchor blocks that have that setting." },
+    { id = "collision", key = "K", name = "COLLISION", acc = "FFD1DC", help = "Toggle collision on blocks that have that setting." },
+    { id = "newpart", key = "J", name = "NEW PART", acc = "FFE0E6", help = "Place a new block where you tap." },
+    { id = "mesh", key = "H", name = "MESH", acc = "B24DFF", help = "Not supported by this game." },
+    { id = "texture", key = "G", name = "TEXTURE", acc = "B24DFF", help = "Set an image ID on blocks that have an image setting." },
+    { id = "weld", key = "F", name = "WELD", acc = "FFE0E6", help = "Not supported by this game." },
+    { id = "lighting", key = "U", name = "LIGHTING", acc = "FFC84D", help = "Not supported by this game." },
+    { id = "decorate", key = "P", name = "DECORATE", acc = "FF8A3D", help = "Not supported by this game." },
+    { id = "import", key = "Q", name = "IMPORT", acc = "FF4FA3", help = "Not supported by this game." },
+    { id = "sign", key = "T", name = "SIGN", acc = "FFE0E6", help = "Set text on blocks that have a text setting." },
+}
+local byId, cells = {}, {}
+for i, t in ipairs(TOOLS) do
+    byId[t.id] = t
+    local cell = mk("TextButton", toolScroll, { LayoutOrder = i, BackgroundColor3 = colorInactivo, Text = "", BorderSizePixel = 0, AutoButtonColor = true })
+    corner(cell, 6)
+    if t.icon then
+        mk("ImageLabel", cell, { BackgroundTransparency = 1, Image = "rbxassetid://" .. t.icon, Size = UDim2.new(0.62, 0, 0.62, 0),
+            Position = UDim2.new(0.19, 0, 0.2, 0), ScaleType = Enum.ScaleType.Fit })
+    else
+        lbl(cell, t.name, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextSize = 8, TextWrapped = true })
+    end
+    lbl(cell, t.key, { Size = UDim2.fromOffset(12, 10), Position = UDim2.fromOffset(3, 1), TextSize = 8 })
+    cells[t.id] = cell
+    cell.MouseButton1Click:Connect(function() playUISound(); X.activate(t.id) end)
+end
+local ACTIONS = {
+    { icon = iconIds.undo, cb = function() doUndo() end },
+    { icon = iconIds.redo, cb = function() doRedo() end },
+    { icon = "126385141734232", cb = function() requestDeleteSelection() end },
+    { icon = iconIds.select, cb = function() X.select() end },
+    { icon = iconIds.copy, cb = function() X.clone() end },
+    { text = "MULTI", cb = function(btn)
+        multiSelectEnabled = not multiSelectEnabled
+        if multiSelectBtn then multiSelectBtn.BackgroundColor3 = multiSelectEnabled and Color3.fromHex("FF6B6B") or Color3.fromHex("D96B6B") end
+        btn.BackgroundColor3 = multiSelectEnabled and colorActivo or colorInactivo
+    end },
+}
+for i, a in ipairs(ACTIONS) do
+    local cell = mk("TextButton", actF, { LayoutOrder = i, BackgroundColor3 = colorInactivo, Text = "", BorderSizePixel = 0 })
+    corner(cell, 6)
+    if a.icon then
+        mk("ImageLabel", cell, { BackgroundTransparency = 1, Image = "rbxassetid://" .. a.icon, Size = UDim2.new(0.62, 0, 0.62, 0),
+            Position = UDim2.new(0.19, 0, 0.19, 0), ScaleType = Enum.ScaleType.Fit })
+    else
+        lbl(cell, a.text, { Size = UDim2.new(1, 0, 1, 0), TextXAlignment = Enum.TextXAlignment.Center, TextSize = 9 })
+    end
+    cell.MouseButton1Click:Connect(function() playUISound(); a.cb(cell) end)
+end
+
+function X.showPanel(id)
+    local t = byId[id]
+    for _, ch in ipairs(body:GetChildren()) do
+        if not (ch:IsA("UIListLayout") or ch:IsA("UIPadding")) then ch:Destroy() end
+    end
+    X.live = nil; X.ord = 0; X.foot = nil; X.mvStart = nil; X.szStart = nil; X.rotStart = nil; X.dragOn = false
+    local acc = Color3.fromHex(t.acc)
+    topLine.BackgroundColor3 = acc; botLine.BackgroundColor3 = acc
+    ptitle.Text = t.name .. " TOOL"
+    for cid, cell in pairs(cells) do cell.BackgroundColor3 = (cid == id) and acc or colorInactivo end
+    B[id](body)
+end
+
+function X.activate(id)
+    X.tool = id
+    X.selectOnTap = not (id == "paint" or id == "material" or id == "newpart")
+    X.showPanel(id)
+    if id == "move" or id == "scale" or id == "rotate" then
+        if targetPart then
+            if id == "move" then activateMove() elseif id == "scale" then activateScale() else activateRotate() end
+        else
+            enterSelectMode()
+            showToast(tapToSelectEnabled and "Tap a block to select it" or "Aim at a block and press Select", colorInactivo)
+        end
+    else
+        clearH(false); currentMode = "f3x"; updateGridUI(false)
+    end
+end
+
+-- usado por refreshActiveTool(): que herramienta activar al seleccionar un bloque
+function X.pick()
+    if not X.open or not X.tool then return nil end
+    local t = X.tool
+    if t == "move" then return activateMove end
+    if t == "scale" then return activateScale end
+    if t == "rotate" then return activateRotate end
+    return function() clearH(false); currentMode = "f3x"; updateGridUI(false) end
+end
+
+function X.setOpen(v)
+    X.open = v and true or false
+    win.Visible = X.open
+    if X.open then
+        X.activate(X.tool or "move")
+    else
+        X.tool = nil; X.selectOnTap = false
+        if currentMode == "f3x" then clearH(false); currentMode = "None" end
+    end
+end
+closeB.MouseButton1Click:Connect(function() playUISound(); X.setOpen(false) end)
+helpB.MouseButton1Click:Connect(function()
+    playUISound()
+    local t = X.tool and byId[X.tool]
+    if t then showToast(t.name .. ": " .. t.help, colorInactivo) end
+end)
+if f3xEditorBtn then
+    f3xEditorBtn.MouseButton1Click:Connect(function() playUISound(); X.setOpen(not X.open) end)
+end
+
+-- toques en el mundo: pintar / material / bloque nuevo
+track(UIS.InputBegan:Connect(function(input, processed)
+    if processed or not X.open then return end
+    local tl = X.tool
+    if tl ~= "paint" and tl ~= "material" and tl ~= "newpart" then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    X.tap = { x = input.Position.X, y = input.Position.Y, t = tick(), input = input }
+end))
+track(UIS.InputEnded:Connect(function(input)
+    local t = X.tap
+    if not t or t.input ~= input then return end
+    X.tap = nil
+    if not X.open then return end
+    if tick() - t.t > 0.4 or (Vector2.new(input.Position.X, input.Position.Y) - Vector2.new(t.x, t.y)).Magnitude > 14 then return end
+    local res = raycastFromScreen(input.Position)
+    if not (res and res.Instance) then return end
+    if X.tool == "newpart" then
+        local ch = lp.Character
+        if ch and res.Instance:IsDescendantOf(ch) then return end
+        X.place(res); return
+    end
+    if not isSelectableHit(res.Instance) then return end
+    local real = getRealTarget(res.Instance)
+    local cont = real and getBlockInfo(real)
+    if not cont then return end
+    if X.tool == "paint" then
+        if not X.color then showToast("Pick a color first", colorInactivo); return end
+        X.paintList({ cont }, X.color, nil)
+    elseif X.tool == "material" then
+        X.paintList({ cont }, nil, X.material)
+    end
+end))
+
+-- refresco de campos en vivo
+local acc = 0
+track(Services.Run.Heartbeat:Connect(function(dt)
+    if not X.open then return end
+    acc = acc + dt
+    if acc < 0.12 then return end
+    acc = 0
+    if X.live then pcall(X.live) end
+end))
+end)
+if not okF3X then warn("F3X tools failed to start: " .. tostring(errF3X)) end
+
+-- ============================================================================================
+-- NOTA (MODIFICADO): PRUEBA v3 - PAT_NB: modo "toolbar de Piggy Build Mode".
+--  * Inyecta ROTATE en el toolbar nativo; Move / Resize / Rotate usan tus handles (sin limite 4.5).
+--  * Se activa Click Select solo: tocar bloques muestra una caja delgada y semitransparente; el boton junto
+--    al salto (Move / Resize / Rotate) hace que aparezcan los handles; tocarlo otra vez los esconde.
+--  * Se ocultan Move / Rotate / Scale de la barra propia (el resto de herramientas se queda).
+--  * Con Rotate elegido se esconden los botones Rotate y Tilt del juego; con Move siguen girando 90 grados.
+--  * Sub-ajuste "piggy button layout (test)": reordena clone / local-global / multi-select / mirror / grid.
+--  * Se apaga en settings: "native toolbar mode (test)".
+-- ============================================================================================
+do
+local okNB, errNB = pcall(function()
+    local RS = Services.Replicated
+    local CAS = game:GetService("ContextActionService")
+    local NB = { on = true, alive = true, tool = nil, other = false, bar = nil, rot = nil, hooks = {},
+                 auxHooks = {}, hid = false, uiApplied = false, layoutOn = true, layoutActive = false }
+    PAT_NB = NB
+    local UI = {}
+    local STEP = 74                                   -- separacion entre botones nativos (68 + 6)
+    local ROT_ICON = "rbxassetid://96923383777402"
+    local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.fromRGB(255, 205, 205)
+    local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
+
+    -- sistema de modos del juego (ReplicatedStorage.BuildMode)
+    local BM, SELECT, NONE, modeEvent
+    do
+        local folder = RS:WaitForChild("BuildMode", 10)
+        if folder then
+            local okM, m = pcall(function() return require(folder:WaitForChild("BuildingMode", 10)) end)
+            local okE, e = pcall(function() return require(folder:WaitForChild("Common", 10):WaitForChild("Enumeration", 10)) end)
+            if okM then BM = m end
+            if okE then
+                pcall(function() SELECT = e.BuildingMode.Select end)
+                pcall(function() NONE = e.BuildingMode.None end)
+            end
+            local evs = folder:FindFirstChild("Events")
+            modeEvent = evs and evs:FindFirstChild("BuildingModeChanged")
+        end
+    end
+
+    function NB.active() return NB.on and NB.bar ~= nil and NB.bar.Parent ~= nil end
+    function NB.isCommitted()
+        return targetPart ~= nil and (currentMode == "move" or currentMode == "rotate" or currentMode == "scale")
+    end
+
+    -- busca el toolbar nativo: Frame con botones cuyo ImageLabel se llama Move / Resize / Destroy ...
+    function NB.find()
+        local pg = lp:FindFirstChild("PlayerGui")
+        local gui = pg and pg:FindFirstChild("BuildModeGui")
+        if not gui then return nil end
+        for _, d in ipairs(gui:GetDescendants()) do
+            if d:IsA("ImageLabel") and d.Name == "Move" and d.Parent:IsA("TextButton") and d.Parent.Parent:IsA("Frame") then
+                local bar, map = d.Parent.Parent, {}
+                for _, b in ipairs(bar:GetChildren()) do
+                    if b:IsA("TextButton") and b.Name ~= "PAT_RotateBtn" then
+                        local ic = b:FindFirstChildWhichIsA("ImageLabel")
+                        if ic then map[ic.Name] = b end
+                    end
+                end
+                if map.Move and map.Resize then return bar, map end
+            end
+        end
+        return nil
+    end
+
+    function NB.nativeMode(m)
+        if BM and m then pcall(function() BM:SetMode(m) end) end
+    end
+
+    -- caja delgada y semitransparente: bloque tocado pero todavia sin handles
+    function NB.pendingStyle()
+        if currentMode ~= "select" or not outline.Adornee then return end
+        outline.LineThickness = 0.03; outline.Transparency = 0.4
+        outline.Color3 = (NB.tool == "rotate") and toolColors.rotate or getModeBoxColor(NB.tool == "scale" and "scale" or "move")
+    end
+
+    -- el juego pone su propio texto en el boton de accion; se reemplaza por el de la herramienta activa
+    function NB.applyTitle()
+        if NB.active() and NB.tool and TITLES[NB.tool] then
+            pcall(function() CAS:SetTitle("place_block", TITLES[NB.tool]) end)
+        end
+    end
+    function NB.scheduleTitle()
+        for _, d in ipairs({ 0, 0.05, 0.3 }) do task.delay(d, NB.applyTitle) end
+    end
+
+    -- con Rotate elegido, los botones Rotate y Tilt del juego se esconden
+    function NB.updateAux()
+        local hide = NB.active() and NB.tool == "rotate"
+        for _, n in ipairs({ "rotate", "tilt" }) do
+            local ok, b = pcall(function() return CAS:GetButton(n) end)
+            if ok and b then
+                if hide then b.Visible = false; NB.hid = true
+                elseif NB.hid then b.Visible = true end
+            end
+        end
+        if not hide then NB.hid = false end
+    end
+
+    -- ---------- reordenado de botones (sub-ajuste) ----------
+    local function mkBtn(name)
+        local b = Instance.new("TextButton", MainUI); b.Name = name; trackInst(b)
+        b.AutoButtonColor = false; b.BackgroundColor3 = Color3.fromHex("D96B6B"); b.Font = Enum.Font.GothamBold
+        b.TextColor3 = TEXT_COLOR; b.TextSize = IS_MOBILE and 11 or 10; b.TextWrapped = true; b.Visible = false
+        Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+        return b
+    end
+
+    function NB.layoutText()
+        if not (UI.multi and UI.util) then return end
+        UI.multi.Text = "MULTI-SELECT:\n" .. (multiSelectEnabled and "ON" or "OFF")
+        UI.multi.BackgroundColor3 = multiSelectEnabled and Color3.fromHex("FF6B6B") or Color3.fromHex("D96B6B")
+        multiSelectBtn.BackgroundColor3 = UI.multi.BackgroundColor3
+        if NB.tool == "scale" then UI.util.Text = "MIRROR RESIZE:\n" .. (isMirrorOn and "ON" or "OFF")
+        else UI.util.Text = useGlobalSpace and "USING GLOBAL SPACE" or "USING LOCAL SPACE" end
+    end
+
+    function NB.layout()
+        if not (NB.layoutActive and UI.multi) then return end
+        local t = NB.tool
+        local S, GAP, M = 57, 7, 8
+        local function put(b, slot, vis)
+            b.AnchorPoint = Vector2.new(0, 1); b.Size = UDim2.fromOffset(S, S)
+            b.Position = UDim2.new(0, M + (slot - 1) * (S + GAP), 1, -M)
+            b.Visible = vis
+        end
+        utilityBtn.Visible = false; multiSelectBtn.Visible = false
+        put(copyToolBtn, 1, t == "move")
+        put(UI.util, (t == "scale") and 1 or 2, t == "move" or t == "scale")
+        put(UI.multi, (t == "move") and 3 or 1, t == "move" or t == "rotate")
+        local gHt = gridFrame.Size.Y.Offset
+        local gW = IS_MOBILE and 82 or 80
+        gridFrame.AnchorPoint = Vector2.new(1, 1); gridFrame.Size = UDim2.fromOffset(gW, gHt)
+        gridFrame.Position = UDim2.new(0.5, -160, 1, -13)
+        UI.gridLabel.AnchorPoint = Vector2.new(1, 1); UI.gridLabel.Size = UDim2.fromOffset(gW, 38)
+        UI.gridLabel.Position = UDim2.new(0.5, -160, 1, -13 - gHt - 2)
+        UI.gridLabel.Text = (t == "rotate") and "Rotate Snap" or "Grid Divider"
+        UI.gridLabel.Visible = (t ~= nil)
+    end
+
+    function NB.layoutApply()
+        if NB.layoutActive then return end
+        if not UI.multi then
+            UI.multi = mkBtn("PAT_NB_Multi"); UI.util = mkBtn("PAT_NB_Util")
+            UI.gridLabel = Instance.new("TextLabel", MainUI); UI.gridLabel.Name = "PAT_NB_GridLabel"; trackInst(UI.gridLabel)
+            UI.gridLabel.BackgroundTransparency = 1; UI.gridLabel.Font = Enum.Font.GothamMedium; UI.gridLabel.TextWrapped = true
+            UI.gridLabel.TextColor3 = Color3.new(1, 1, 1); UI.gridLabel.TextStrokeTransparency = 0.6
+            UI.gridLabel.TextSize = IS_MOBILE and 15 or 14; UI.gridLabel.Visible = false
+            UI.multi.MouseButton1Click:Connect(function()
+                if NB.tool == "scale" then return end
+                multiSelectEnabled = not multiSelectEnabled
+                playUISound(); NB.layoutText()
+            end)
+            UI.util.MouseButton1Click:Connect(function()
+                if NB.tool == "scale" then isMirrorOn = not isMirrorOn
+                elseif NB.tool == "move" then useGlobalSpace = not useGlobalSpace
+                else return end
+                playUISound(); NB.layoutText()
+            end)
+        end
+        for i, c in ipairs(toolBar:GetChildren()) do
+            if c:IsA("ImageButton") and c.LayoutOrder == 0 then c.LayoutOrder = i end   -- conserva el orden al devolver el boton
+        end
+        NB.layoutActive = true
+        copyToolBtn.Parent = MainUI
+        pcall(applyToolbarLayout)
+        NB.layout(); NB.layoutText()
+    end
+
+    function NB.layoutRestore()
+        if not NB.layoutActive then return end
+        NB.layoutActive = false
+        for _, k in ipairs({ "multi", "util", "gridLabel" }) do if UI[k] then UI[k].Visible = false end end
+        if copyToolBtn and toolBar then copyToolBtn.Visible = true; copyToolBtn.Parent = toolBar end
+        if multiSelectBtn then multiSelectBtn.Visible = true end
+        pcall(applyToolbarLayout); pcall(applyGridLayout); pcall(applyUtilityLayout)
+        pcall(updateGridUI, currentMode ~= "scale")
+    end
+
+    -- ---------- estado de la herramienta ----------
+    function NB.refresh()
+        if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil end
+        if NB.rot and NB.rot.Parent then
+            local ic = NB.rot:FindFirstChild("PAT_RotateIcon")
+            if ic then ic.ImageColor3 = (NB.tool == "rotate") and IC_ACTIVE or IC_BASE end
+        end
+        if NB.layoutActive then NB.layout(); NB.layoutText() end
+    end
+
+    function NB.commit()
+        if not NB.tool then return end
+        if currentMode == "None" then currentMode = "select" end
+        if not targetPart then NB.selectAtCenter() end
+        if not targetPart then return end
+        outline.Transparency = 0; outline.LineThickness = outlineThickness
+        if NB.tool == "rotate" then pcall(activateRotate) elseif NB.tool == "scale" then pcall(activateScale) else pcall(activateMove) end
+        NB.refresh()
+    end
+
+    function NB.uncommit()
+        pcall(clearH, false); currentMode = "select"
+        pcall(updateGridUI, NB.tool ~= "scale")
+        NB.pendingStyle(); NB.refresh()
+    end
+
+    function NB.setTool(t)
+        if not NB.active() then return end
+        local was = NB.isCommitted()
+        NB.other = false
+        NB.tool = t
+        if t == nil then
+            if was then NB.uncommit() end
+        elseif was then
+            if t == "rotate" then pcall(activateRotate) elseif t == "scale" then pcall(activateScale) else pcall(activateMove) end
+        else
+            if currentMode == "None" then currentMode = "select" end
+            NB.pendingStyle()
+        end
+        NB.refresh(); NB.updateAux()
+    end
+
+    -- boton de accion (junto al salto): selecciona el bloque del centro si no hay seleccion y muestra / esconde handles
+    function NB.selectAtCenter()
+        local c = workspace.CurrentCamera
+        local ray = c:ViewportPointToRay(c.ViewportSize.X / 2, c.ViewportSize.Y / 2)
+        local params = RaycastParams.new()
+        params.FilterDescendantsInstances = { lp.Character, proxyPart, rotateProxy, negateProxy, globalMoveProxy }
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local r = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+        if r and r.Instance and isSelectableHit(r.Instance) then
+            selectTarget(getRealTarget(r.Instance))
+        end
+    end
+
+    function NB.onAction()
+        if not (NB.active() and NB.tool) or NB.other then return end
+        if NB.isCommitted() then NB.uncommit() else NB.commit() end
+    end
+
+    -- Rotate / Tilt del juego con la herramienta Move: giran 90 grados la seleccion (como el original)
+    function NB.step(kind)
+        if NB.tool ~= "move" or not NB.isCommitted() or isDragging then return end
+        saveState()
+        local ang = (kind == "yaw") and CFrame.Angles(0, math.rad(90), 0) or CFrame.Angles(0, 0, math.rad(90))
+        for _, obj in ipairs(selectedObjects) do
+            obj:PivotTo(obj:GetPivot() * ang); pcall(syncFilter, obj); forceUpdate(obj, "rotate")
+        end
+        proxyDirty = true
+    end
+
+    function NB.hookBtn(action, key, fn)
+        local ok, btn = pcall(function() return CAS:GetButton(action) end)
+        if not ok or not btn then return end
+        local rec = NB.auxHooks[key]
+        if rec and rec.btn == btn then return end
+        if rec then pcall(function() rec.conn:Disconnect() end) end
+        NB.auxHooks[key] = { btn = btn, conn = btn.Activated:Connect(function()
+            if NB.active() then pcall(fn) end
+        end) }
+    end
+    function NB.hookAux()
+        NB.hookBtn("place_block", "act", NB.onAction)
+        NB.hookBtn("rotate", "rot", function() NB.step("yaw") end)
+        NB.hookBtn("tilt", "tilt", function() NB.step("roll") end)
+    end
+
+    -- ---------- interfaz propia en modo toolbar nativo ----------
+    function NB.applyNativeUI()
+        if NB.uiApplied then return end
+        NB.uiApplied = true
+        NB.prevTap = tapToSelectEnabled
+        tapToSelectEnabled = true
+        if PAT_TapSet then pcall(PAT_TapSet, true) end
+        for _, b in ipairs({ moveToolBtn, rotateToolBtn, scaleToolBtn }) do if b then b.Visible = false end end
+        pcall(applyToolbarLayout)
+        pcall(enterSelectMode)
+        if NB.layoutOn then NB.layoutApply() end
+        NB.refresh()
+    end
+
+    function NB.restoreUI()
+        if not NB.uiApplied then return end
+        NB.uiApplied = false
+        NB.layoutRestore()
+        tapToSelectEnabled = NB.prevTap and true or false
+        if PAT_TapSet then pcall(PAT_TapSet, tapToSelectEnabled) end
+        for _, b in ipairs({ moveToolBtn, rotateToolBtn, scaleToolBtn }) do if b then b.Visible = true end end
+        pcall(applyToolbarLayout)
+        outline.Transparency = 0; outline.LineThickness = outlineThickness
+        pcall(clearH, true)
+        if gridFrame then gridFrame.Visible = true end
+    end
+
+    function NB.detach()
+        NB.restoreUI()
+        for _, c in ipairs(NB.hooks) do pcall(function() c:Disconnect() end) end
+        NB.hooks = {}
+        for k, rec in pairs(NB.auxHooks) do pcall(function() rec.conn:Disconnect() end); NB.auxHooks[k] = nil end
+        if NB.rot then pcall(function() NB.rot:Destroy() end); NB.rot = nil end
+        if NB.bar and NB.bar.Parent and NB.baseSize then pcall(function() NB.bar.Size = NB.baseSize end) end
+        NB.bar = nil; NB.baseSize = nil
+        NB.tool = nil; NB.other = false
+        NB.updateAux()
+    end
+
+    function NB.attach()
+        local bar, map = NB.find()
+        if not bar then return false end
+        NB.detach()
+        NB.baseSize = bar.Size
+        local src = map.Move
+        local b = src:Clone(); b.Name = "PAT_RotateBtn"
+        b.BackgroundTransparency = 1
+        local ic = b:FindFirstChildWhichIsA("ImageLabel")
+        if ic then
+            -- NOTA (MODIFICADO): el icono ocupa todo el boton (un solo fondo) y no se tine
+            ic.Name = "PAT_RotateIcon"; ic.Image = ROT_ICON
+            ic.ImageRectOffset = Vector2.new(0, 0); ic.ImageRectSize = Vector2.new(0, 0); ic.ScaleType = Enum.ScaleType.Stretch
+            ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5); ic.Size = UDim2.fromScale(1, 1)
+            ic.BackgroundTransparency = 1; ic.ImageColor3 = IC_BASE
+        end
+        b.Position = UDim2.new(src.Position.X.Scale, src.Position.X.Offset + STEP, src.Position.Y.Scale, src.Position.Y.Offset)
+        b.Parent = bar
+        bar.Size = UDim2.new(bar.Size.X.Scale, bar.Size.X.Offset + STEP, bar.Size.Y.Scale, bar.Size.Y.Offset)
+        NB.bar, NB.rot = bar, b
+        -- igual que los botones nativos: aviso, cambio de modo y el toolbar se esconde
+        NB.hooks[#NB.hooks + 1] = b.Activated:Connect(function()
+            playUISound()
+            pcall(function() RS.Events.ShowHint:Fire("Selected rotate tool") end)
+            NB.nativeMode(SELECT)
+            NB.setTool("rotate"); NB.scheduleTitle()
+            pcall(function() NB.bar.Visible = false end)
+        end)
+        NB.applyNativeUI()
+        NB.hookAux()
+        pcall(function() showToast("Native toolbar: Rotate added", colorInfo) end)
+        return true
+    end
+
+    -- cambios de modo del juego: Move / Resize pasan a tus herramientas
+    if modeEvent then
+        track(modeEvent.Event:Connect(function(name)
+            if not NB.active() then return end
+            if name == "Move" or name == "Resize" then
+                local t = (name == "Move") and "move" or "scale"
+                task.defer(function()
+                    if not NB.active() then return end
+                    NB.nativeMode(SELECT)
+                    NB.setTool(t); NB.scheduleTitle()
+                end)
+            elseif name == "None" then
+                task.defer(function() if NB.active() then NB.setTool(nil) end end)
+            elseif name ~= "Select" then
+                -- Build / Destroy / Paint / Pick: se apaga tu herramienta y se quita la seleccion
+                NB.other = true; NB.tool = nil
+                pcall(clearH, true); currentMode = "None"; pcall(updateGridUI, false)
+                NB.updateAux()
+            end
+        end))
+    end
+
+    -- sincroniza NB.tool con el modo real y, con el reordenado activo, evita el grid expandido
+    local _updateGrid = updateGridUI
+    updateGridUI = function(showMulti)
+        local m = currentMode
+        if m == "move" or m == "rotate" or m == "scale" then NB.tool = m
+        elseif m == "hold" or m == "f3x" then NB.tool = nil end
+        if NB.layoutActive then
+            if m == "scale" then
+                multiSelectEnabled = false
+                if #selectedObjects > 1 then local first = selectedObjects[1]; selectedObjects = { first }; targetPart = first; updateProxy() end
+            end
+        else
+            _updateGrid(showMulti)
+        end
+        if m == "move" or m == "rotate" or m == "scale" then outline.Transparency = 0 end
+        NB.refresh()
+    end
+
+    -- las funciones de layout del script reubican el grid: se vuelve a aplicar el reordenado despues
+    local _applyGrid = applyGridLayout
+    applyGridLayout = function(...)
+        local r = _applyGrid(...)
+        if NB.layoutActive then NB.layout() end
+        return r
+    end
+    local _applyUtil = applyUtilityLayout
+    applyUtilityLayout = function(...)
+        local r = _applyUtil(...)
+        if NB.layoutActive then NB.layout() end
+        return r
+    end
+
+    -- bloque tocado: sin handles hasta usar el boton de accion; con handles activos, el bloque nuevo los recibe
+    local _refreshTool = refreshActiveTool
+    refreshActiveTool = function(...)
+        if NB.active() and currentMode ~= "hold" and currentMode ~= "f3x" then
+            if currentMode == "move" or currentMode == "rotate" or currentMode == "scale" then
+                local t = NB.tool or currentMode
+                if t == "rotate" then return activateRotate() elseif t == "scale" then return activateScale() else return activateMove() end
+            end
+            NB.pendingStyle(); return
+        end
+        return _refreshTool(...)
+    end
+
+    -- Click Select permanente: tocar un bloque lo selecciona (tambien con handles activos)
+    local _tapAllowed = tapSelectAllowed
+    tapSelectAllowed = function(...)
+        if NB.active() and currentMode ~= "hold" and currentMode ~= "f3x" then
+            if NB.other then return false end
+            if currentMode == "None" then currentMode = "select" end
+            if currentMode == "move" or currentMode == "rotate" or currentMode == "scale" then
+                return tapToSelectEnabled and not negateMode and not isDragging
+            end
+        end
+        return _tapAllowed(...)
+    end
+
+    createToggle("native toolbar mode (test)", true, function(v)
+        NB.on = v
+        if NB.layoutCard then NB.layoutCard.Visible = v end
+        if v then NB.attach()
+        else
+            local hadTool = NB.tool ~= nil
+            NB.detach()
+            if hadTool then NB.nativeMode(NONE) end
+        end
+        NB.refresh()
+    end)
+    -- sub-ajuste: solo se muestra con el modo toolbar nativo activo
+    local layoutCard = createToggle("piggy button layout (test)", true, function(v)
+        NB.layoutOn = v
+        if NB.uiApplied then
+            if v then NB.layoutApply() else NB.layoutRestore() end
+        end
+        NB.refresh()
+    end)
+    NB.layoutCard = layoutCard
+    if layoutCard then layoutCard.Visible = NB.on end
+
+    -- el GUI nativo puede cargar tarde o recrearse: se vuelve a inyectar si hace falta
+    task.spawn(function()
+        while NB.alive do
+            if NB.on then
+                if not (NB.bar and NB.bar.Parent and NB.rot and NB.rot.Parent) then pcall(NB.attach) end
+                pcall(NB.hookAux); pcall(NB.updateAux)
+            end
+            task.wait(1)
+        end
+    end)
+    track({ Disconnect = function()
+        NB.alive = false; pcall(NB.detach)
+        if gridFrame then gridFrame.Visible = true end
+    end })
+end)
+if not okNB then warn("[PAT NativeBar] failed to start: " .. tostring(errNB)) end
 end
