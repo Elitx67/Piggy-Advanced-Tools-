@@ -1058,6 +1058,7 @@ showBlockName = false
 outlineThickness = 0.015
 useAdvancedRotate = true
 USE_NEW_ROTATE_DRAGGER = true -- true = handle nuevo (RotateDraggerV2) | false = vuelve al handle antiguo (PAT_RotatorV2)
+PBMC_ROTATE_STYLE = false -- NOTA (MODIFICADO): true = handle estilo "Curly's game creator (pbmc)" (replica del RotateDragger del juego)
 rotateDraggerNew = nil
 currentAxis = nil
 startPivot = nil
@@ -2010,6 +2011,252 @@ do
 end
 
 do
+    -- =====================================================================
+    -- NOTA (MODIFICADO): HANDLE DE ROTACION "Curly's game creator (pbmc)"
+    -- Replica del RotateDragger del juego: 1 aro fino por eje (rojo X, verde Y, azul Z, transparencia 0.5)
+    -- y 6 esferas sobre los aros que crecen con la distancia a la camara y cambian de tamano / transparencia
+    -- al pasar el dedo (hover) o arrastrar. Misma API que RotateDraggerV2.
+    -- =====================================================================
+    local PB = {}
+    PB.__index = PB
+    setmetatable(PB, BaseAdornment)
+
+    local TWO_PI = math.pi * 2
+    local COL = { X = Color3.new(1, 0, 0), Y = Color3.new(0, 1, 0), Z = Color3.new(0, 0, 1) }
+    local FACE = { ["X1"] = "Right", ["X-1"] = "Left", ["Y1"] = "Up", ["Y-1"] = "Down", ["Z1"] = "Back", ["Z-1"] = "Front" }
+    local DIR = {
+        Front = Vector3.new(0, -1, 0), Back = Vector3.new(0, 1, 0), Left = Vector3.new(0, 0, -1),
+        Right = Vector3.new(0, 0, 1), Up = Vector3.new(1, 0, 0), Down = Vector3.new(-1, 0, 0),
+    }
+    -- normal del plano de giro de cada eje (en el marco del bloque)
+    local NORMAL = {
+        X = function(cf) return cf.RightVector end,
+        Y = function(cf) return cf.UpVector end,
+        Z = function(cf) return -cf.LookVector end,
+    }
+    -- orientacion de cada aro (el cilindro se extiende en su eje Z)
+    local RINGCF = {
+        X = CFrame.Angles(0, math.rad(90), 0),
+        Y = CFrame.Angles(math.rad(90), 0, 0),
+        Z = CFrame.Angles(0, 0, math.rad(90)),
+    }
+    local TR = { [0] = 0.5, [1] = 0.4, [2] = 0.2 }                 -- transparencia: normal / hover / arrastrando
+    local SC_MOUSE = { [0] = 0.4, [1] = 0.6, [2] = 0.5 }
+    local SC_TOUCH = { [0] = 0.6, [1] = 0.8, [2] = 0.7 }
+    local SC_PAD = { [0] = 1.5, [1] = 1.7, [2] = 1.6 }
+
+    local function stateScales()
+        local t = Services.UserInput:GetLastInputType()
+        if t == Enum.UserInputType.Touch then return SC_TOUCH end
+        if t == Enum.UserInputType.Gamepad1 then return SC_PAD end
+        return SC_MOUSE
+    end
+
+    local function getInfo(a)
+        if a:IsA("BasePart") then return a.CFrame, a.Size end
+        return a:GetBoundingBox()
+    end
+
+    -- punto del plano (origen + normal) bajo un rayo; si el rayo es paralelo o apunta al reves usa un punto lejano proyectado
+    local function pointOnPlane(origin, normal, rayO, rayD)
+        local o = origin.Position
+        local denom = normal:Dot(rayD)
+        local d2 = denom
+        if normal:Dot(rayO - o) < 0 then d2 = -d2 end
+        if d2 >= 0 then
+            local far = rayO + rayD * 750
+            return far - normal:Dot(far - o) * normal
+        end
+        return rayO + rayD * (normal:Dot(o - rayO) / denom)
+    end
+
+    local function mousePoint(origin, normal)
+        local m = Services.UserInput:GetMouseLocation()
+        local ray = workspace.CurrentCamera:ViewportPointToRay(m.X, m.Y, 0)
+        return pointOnPlane(origin, normal, ray.Origin, ray.Direction)
+    end
+
+    local function rawAngle(st, point)
+        local o = st.origin.Position
+        local a = (st.init - o).Unit
+        local b = (point - o).Unit
+        local ang = math.acos(math.clamp(a:Dot(b), -1, 1))
+        if b:Dot(st.normal:Cross(a)) >= 0 then return ang end
+        return TWO_PI - ang
+    end
+
+    local function deltaAngle(prev, new)
+        local d1 = (prev - new) % TWO_PI
+        local d2 = (new - prev) % TWO_PI
+        if d1 <= d2 then d2 = -d1 end
+        return d2
+    end
+
+    function PB.new(faces)
+        local self = BaseAdornment.new()
+        setmetatable(self, PB)
+
+        local evDown = Instance.new("BindableEvent")
+        local evDrag = Instance.new("BindableEvent")
+        local evUp = Instance.new("BindableEvent")
+        self._Bindables = { evDown, evDrag, evUp }
+        self._evDown, self._evDrag, self._evUp = evDown, evDrag, evUp
+        self.MouseButton1Down = evDown.Event
+        self.MouseDrag = evDrag.Event
+        self.MouseButton1Up = evUp.Event
+        self.IsDragging = false
+        self.Visible = true
+        self.Faces = faces
+        self._Connections = {}
+        self._DragConn = nil
+        self._drag = nil
+        self._state = {}
+        self._rings, self._spheres = {}, {}
+
+        local anchor = Instance.new("Part")
+        anchor.Name = "PAT_PBMCAnchor"; anchor.Anchored = true; anchor.CanCollide = false; anchor.CanQuery = false
+        anchor.CanTouch = false; anchor.CastShadow = false; anchor.Transparency = 1; anchor.Size = Vector3.new(0.2, 0.2, 0.2)
+        anchor.Parent = self._Instance
+        self._anchor = anchor
+
+        for _, axis in ipairs(faces) do
+            local an = axis.Name
+            local ring = Instance.new("CylinderHandleAdornment")
+            ring.Name = an; ring.Adornee = anchor; ring.AlwaysOnTop = true; ring.ZIndex = 4
+            ring.Color3 = COL[an]; ring.Transparency = TR[0]; ring.Visible = false
+            ring.Parent = self._Instance
+            self._rings[an] = ring
+            table.insert(self._Handles, ring)
+            for sgn = -1, 1, 2 do
+                local rec = { axis = axis, an = an, dir = DIR[FACE[an .. sgn]] }
+                local sph = Instance.new("SphereHandleAdornment")
+                sph.Adornee = anchor; sph.AlwaysOnTop = true; sph.ZIndex = 5
+                sph.Color3 = COL[an]; sph.Transparency = TR[0]; sph.Visible = false
+                sph.Parent = self._Instance
+                rec.sph = sph
+                self._state[sph] = { hover = false, down = false }
+                self._spheres[#self._spheres + 1] = rec
+                table.insert(self._Handles, sph)
+                sph.MouseEnter:Connect(function() if self._Adornee then self._state[sph].hover = true end end)
+                sph.MouseLeave:Connect(function() if self._Adornee then self._state[sph].hover = false end end)
+                sph.MouseButton1Down:Connect(function() self:_beginDrag(rec) end)
+            end
+        end
+
+        table.insert(self._Connections, track(Services.UserInput.InputEnded:Connect(function(input)
+            if self._drag and (input.UserInputType == Enum.UserInputType.MouseButton1
+                or input.UserInputType == Enum.UserInputType.Touch or input.KeyCode == Enum.KeyCode.ButtonR2) then
+                self:_endDrag()
+            end
+        end)))
+        table.insert(self._Connections, track(Services.Run.RenderStepped:Connect(function() self:_render() end)))
+        return self
+    end
+
+    function PB:_beginDrag(rec)
+        if not self._Adornee or self._drag then return end
+        local ok, cf = pcall(getInfo, self._Adornee)
+        if not ok then return end
+        local normal = NORMAL[rec.an](cf)
+        local st = { rec = rec, origin = cf, normal = normal, prev = 0, acc = 0 }
+        st.init = mousePoint(cf, normal)
+        self._state[rec.sph].down = true
+        self._drag = st
+        self.IsDragging = true
+        self._evDown:Fire(rec.dir)
+        if not self._DragConn then
+            self._DragConn = Services.UserInput.InputChanged:Connect(function(input)
+                local t = input.UserInputType
+                if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch
+                    or input.KeyCode == Enum.KeyCode.Thumbstick1 or input.KeyCode == Enum.KeyCode.Thumbstick2 then
+                    self:_dragStep()
+                end
+            end)
+        end
+    end
+
+    function PB:_dragStep()
+        local st = self._drag
+        if not st then return end
+        local raw = rawAngle(st, mousePoint(st.origin, st.normal))
+        local d = deltaAngle(st.prev, raw)
+        if d ~= d then d = 0 end
+        st.prev = raw
+        local acc = st.acc + d
+        acc = math.sign(acc) * (math.abs(acc) % TWO_PI)
+        st.acc = acc
+        self._evDrag:Fire(st.rec.axis, acc)
+    end
+
+    function PB:_endDrag()
+        local st = self._drag
+        if not st then return end
+        self._drag = nil
+        self.IsDragging = false
+        for _, s in pairs(self._state) do s.down = false end
+        if self._DragConn then self._DragConn:Disconnect(); self._DragConn = nil end
+        self._evUp:Fire(st.rec.dir)
+    end
+
+    function PB:_render()
+        local ad = self._Adornee
+        local ok, cf, size
+        if ad and ad.Parent and self.Visible ~= false then ok, cf, size = pcall(getInfo, ad) end
+        if not ok then
+            if self._drag then self:_endDrag() end
+            for _, h in ipairs(self._Handles) do if h.Visible then h.Visible = false end end
+            return
+        end
+        local maxDim = math.max(size.X, size.Y, size.Z)
+        local cam = workspace.CurrentCamera
+        local camPos = cam.CFrame.Position
+        local fovS = math.sin(math.rad(cam.FieldOfView))
+        local sc = stateScales()
+        self._anchor.CFrame = cf
+        local ringState = { X = 0, Y = 0, Z = 0 }
+        for _, rec in ipairs(self._spheres) do
+            local s = self._state[rec.sph]
+            local st = s.down and 2 or (s.hover and 1 or 0)
+            if st > ringState[rec.an] then ringState[rec.an] = st end
+            local k = fovS * (camPos - cf:PointToWorldSpace(rec.dir * maxDim)).Magnitude * 0.05
+            local sph = rec.sph
+            sph.Visible = true
+            sph.CFrame = CFrame.new(rec.dir * maxDim + rec.dir * k)
+            sph.Radius = sc[st] * k
+            sph.Transparency = TR[st]
+        end
+        local th = 0.1 * (fovS * (camPos - cf.Position).Magnitude * 0.05)
+        for an, ring in pairs(self._rings) do
+            ring.Visible = true
+            ring.CFrame = RINGCF[an]
+            ring.Radius = maxDim
+            ring.Height = th
+            ring.InnerRadius = math.max(0, maxDim - th)
+            ring.Transparency = TR[ringState[an]]
+        end
+    end
+
+    function PB:SetVisible(v) self.Visible = v end
+
+    function PB:SetAdornee(p)
+        local ok = (p == nil) or (typeof(p) == "Instance" and p:IsA("PVInstance"))
+        assert(ok, "Adornee must be a PVInstance or nil")
+        self._Adornee = p
+        if p == nil and self._drag then self:_endDrag() end
+    end
+
+    function PB:Destroy()
+        if self._drag then pcall(function() self:_endDrag() end) end
+        BaseAdornment.Destroy(self)
+        for _, c in ipairs(self._Connections) do pcall(function() c:Disconnect() end) end
+        if self._DragConn then pcall(function() self._DragConn:Disconnect() end); self._DragConn = nil end
+        for _, b in ipairs(self._Bindables) do pcall(function() b:Destroy() end) end
+    end
+
+    PBMC_RotateDragger = PB
+end
+
+do
     local function onRotateDraggerDown()
         if not targetPart or not USE_NEW_ROTATE_DRAGGER or currentMode~="rotate" or isDragging then return end
         lastHandleDownTick = tick()
@@ -2048,12 +2295,20 @@ do
     end
 
     function getRotateDraggerNew()
+        -- NOTA (MODIFICADO): si el handle quedo roto (sin padre) se reconstruye, y solo se guarda cuando quedo completo
+        -- (antes un error a medias dejaba un handle que ya nunca aparecia)
+        if rotateDraggerNew and not (rotateDraggerNew._Instance and rotateDraggerNew._Instance.Parent) then
+            pcall(function() rotateDraggerNew:Destroy() end)
+            rotateDraggerNew = nil
+        end
         if not rotateDraggerNew then
-            rotateDraggerNew = RotateDraggerV2.new(Enum.Axis:GetEnumItems())
-            rotateDraggerNew:SetParent(VisualFolder)
-            rotateDraggerNew.MouseButton1Down:Connect(onRotateDraggerDown)
-            rotateDraggerNew.MouseDrag:Connect(onRotateDraggerDrag)
-            rotateDraggerNew.MouseButton1Up:Connect(onRotateDraggerUp)
+            local cls = (PBMC_ROTATE_STYLE and PBMC_RotateDragger) or RotateDraggerV2
+            local d = cls.new(Enum.Axis:GetEnumItems())
+            d:SetParent(VisualFolder)
+            d.MouseButton1Down:Connect(onRotateDraggerDown)
+            d.MouseDrag:Connect(onRotateDraggerDrag)
+            d.MouseButton1Up:Connect(onRotateDraggerUp)
+            rotateDraggerNew = d
         end
         return rotateDraggerNew
     end
@@ -4244,9 +4499,12 @@ UwnrZtCBAAAAAElFTkSuQmCC
     end
 
     local function lc(s) return string.lower(tostring(s or "")) end
-    local function loadList(key)
+    -- NOTA (MODIFICADO): "owner's account different local": las listas builders / banned se guardan por cuenta
+    -- (cada cuenta con la que entres tiene sus propias listas). Apagado, vuelven a ser una sola lista compartida.
+    local perAccount = true
+    local function acctId() return tostring(lp.UserId) end
+    local function readList(t)
         local out = {}
-        local t = PAT_Set.data[key]
         if type(t) == "table" then
             for _, e in ipairs(t) do
                 if type(e) == "table" and e.name then
@@ -4256,15 +4514,43 @@ UwnrZtCBAAAAAElFTkSuQmCC
         end
         return out
     end
-    local builders = loadList("plBuilders")
-    local banned = loadList("plBanned")
-    while #builders > MAXB do table.remove(builders) end
+    local builders, banned = {}, {}
+    local function fillList(dst, src)
+        for i = #dst, 1, -1 do dst[i] = nil end
+        for _, e in ipairs(src) do dst[#dst + 1] = e end
+    end
+    local function reloadLists()
+        local d = PAT_Set.data
+        local b, bn
+        if perAccount then
+            if type(d.plAccounts) ~= "table" then d.plAccounts = {} end
+            local acc = d.plAccounts[acctId()]
+            -- las listas de antes (compartidas) pasan a la primera cuenta que abra el script
+            if acc == nil and not d.plMigrated and (d.plBuilders ~= nil or d.plBanned ~= nil) then
+                acc = { builders = d.plBuilders or {}, banned = d.plBanned or {} }
+                d.plAccounts[acctId()] = acc
+            end
+            d.plMigrated = true
+            acc = acc or {}
+            b, bn = readList(acc.builders), readList(acc.banned)
+        else
+            b, bn = readList(d.plBuilders), readList(d.plBanned)
+        end
+        while #b > MAXB do table.remove(b) end
+        fillList(builders, b); fillList(banned, bn)
+    end
+    reloadLists()
     local shown, pinned = {}, {}
     local tab = "players"
 
     local function saveLists()
-        PAT_Set.data.plBuilders = builders
-        PAT_Set.data.plBanned = banned
+        local d = PAT_Set.data
+        if perAccount then
+            if type(d.plAccounts) ~= "table" then d.plAccounts = {} end
+            d.plAccounts[acctId()] = { builders = readList(builders), banned = readList(banned) }
+        else
+            d.plBuilders = readList(builders); d.plBanned = readList(banned)
+        end
         PAT_Set.save()
     end
     local function idxOf(list, e)
@@ -4752,6 +5038,15 @@ UwnrZtCBAAAAAElFTkSuQmCC
     function PL.toggle()
         playUISound()
         if PL.isOpen then PL.close() else PL.open() end
+    end
+    -- NOTA (MODIFICADO): cambia entre listas por cuenta y lista compartida sin perder ninguna
+    function PL.setPerAccount(v)
+        v = v and true or false
+        if v == perAccount then return end
+        saveLists()
+        perAccount = v
+        reloadLists()
+        pcall(refresh)
     end
     closeB.MouseButton1Click:Connect(function() playUISound(); PL.close() end)
     refreshOwners()
@@ -8603,9 +8898,18 @@ createToggle("remote control",PAT_Remote.enabled,function(v) if PAT_Remote and P
 -- NOTA (MODIFICADO): se guarda el setter visual para que el modo toolbar nativo pueda activar Click Select
 PAT_TapCard, PAT_TapSet = createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)   -- global: el archivo ya esta cerca del limite de locales
 createToggle("hide handles on close",hideHandlesOnClose,function(v) hideHandlesOnClose=v end)
-createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
+createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if PAT_PBMCCard then PAT_PBMCCard.Visible=v end; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
+-- NOTA (MODIFICADO): sub-ajuste, solo se muestra con "custom rotate handle" encendido
+PAT_PBMCCard = createToggle("Curly's game creator (pbmc) rotate handle",false,function(v)
+    PBMC_ROTATE_STYLE=v
+    if rotateDraggerNew then pcall(function() rotateDraggerNew:Destroy() end); rotateDraggerNew=nil end
+    if currentMode=="rotate" and targetPart then refreshActiveTool() end
+end)
+PAT_PBMCCard.Visible = useAdvancedRotate
 createToggle("show block name (with coordinates)",false,function(v) showBlockName=v end)
 createToggle("ui sound",uiSoundEnabled,function(v) uiSoundEnabled=v; uiSound.Volume=v and 0.7 or 0 end)
+-- NOTA (MODIFICADO): player list con listas distintas por cuenta (builders / banned)
+createToggle("owner's account different local",true,function(v) if PAT_PL and PAT_PL.setPerAccount then PAT_PL.setPerAccount(v) end end)
 createToggle("show tooltips",tooltipsEnabled,function(v) tooltipsEnabled=v; if not v then hideAllTips() end end)
 createToggle("selection outline",showOutline,function(v) showOutline=v; if not v and outline then outline.Adornee=nil end end)
 createToggle("always snap (no ctrl needed)",alwaysSnap,function(v) alwaysSnap=v end)
@@ -10023,7 +10327,19 @@ track(Services.Run.RenderStepped:Connect(function()
     if handles.r then handles.r.Adornee=(currentMode=="rotate" and show) and rotateProxy or nil end
     if rotateDraggerNew then
         local wantAdornee=(USE_NEW_ROTATE_DRAGGER and useAdvancedRotate and currentMode=="rotate" and show) and rotateProxy or nil
-        if rotateDraggerNew:GetAdornee()~=wantAdornee then rotateDraggerNew:SetAdornee(wantAdornee) end
+        -- NOTA (MODIFICADO): si hay que mostrarlo y el handle esta roto, se reconstruye (maximo una vez por segundo)
+        if wantAdornee and not (rotateDraggerNew._Instance and rotateDraggerNew._Instance.Parent) and tick() - (RD_REBUILD_T or 0) > 1 then
+            RD_REBUILD_T = tick(); pcall(getRotateDraggerNew)
+        end
+        local rd = rotateDraggerNew
+        if rd then
+            if rd:GetAdornee()~=wantAdornee then rd:SetAdornee(wantAdornee) end
+            -- NOTA (MODIFICADO): si el handle se quedo "arrastrando" sin que el script lo este (toque perdido), se suelta
+            if rd._drag and not isDragging then
+                RD_STUCK_T = RD_STUCK_T or tick()
+                if tick() - RD_STUCK_T > 0.7 then pcall(function() rd:_endDrag() end); RD_STUCK_T = nil end
+            else RD_STUCK_T = nil end
+        end
     end
     if currentMode~="select" then
         if showOutline then outline.Adornee=(show and currentMode~="None") and proxyPart or nil
