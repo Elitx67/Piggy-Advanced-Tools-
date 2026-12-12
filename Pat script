@@ -12613,30 +12613,45 @@ local okNB, errNB = pcall(function()
     local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
 
     -- sistema de modos del juego (ReplicatedStorage.BuildMode)
+    -- NOTA (MODIFICADO): en PC NUNCA se hace require() de modulos del juego. Un require hecho desde el ejecutor antes
+    -- de que el juego cargue sus modulos puede dejarlos "marcados" y entonces el propio juego falla despues con
+    -- "Cannot require a RobloxScript module from a non RobloxScript context" (el Build Mode deja de poner bloques y de
+    -- mostrar preview). En PC los objetos reales se buscan en memoria con getgc; en celular se mantiene el require.
     local BM, SELECT, NONE, modeEvent
     do
         local folder = RS:WaitForChild("BuildMode", 10)
         if folder then
-            local okM, m = pcall(function() return require(folder:WaitForChild("BuildingMode", 10)) end)
-            local okE, e = pcall(function() return require(folder:WaitForChild("Common", 10):WaitForChild("Enumeration", 10)) end)
-            if okM then BM = m end
-            -- NOTA (MODIFICADO): algunos ejecutores de PC (p. ej. Xeno) devuelven una copia NUEVA del modulo (pila vacia).
-            -- Si pasa, se busca el BuildingMode real del juego en memoria para no desincronizar el modo.
-            if BM and type(BM._stack) == "table" and #BM._stack == 0 and getgc then
+            local evs = folder:FindFirstChild("Events")
+            modeEvent = evs and evs:FindFirstChild("BuildingModeChanged")
+            if IS_TOUCH_DEVICE then
+                local okM, m = pcall(function() return require(folder:WaitForChild("BuildingMode", 10)) end)
+                local okE, e = pcall(function() return require(folder:WaitForChild("Common", 10):WaitForChild("Enumeration", 10)) end)
+                if okM then BM = m end
+                if okE then
+                    pcall(function() SELECT = e.BuildingMode.Select end)
+                    pcall(function() NONE = e.BuildingMode.None end)
+                end
+            elseif getgc then
                 local okG, gc = pcall(getgc, true)
                 if okG and type(gc) == "table" then
                     for _, t in ipairs(gc) do
-                        if type(t) == "table" and rawget(t, "SetMode") and rawget(t, "Get") and type(rawget(t, "_stack")) == "table"
-                            and #t._stack > 0 then BM = t; break end
+                        if type(t) == "table" then
+                            if not BM and rawget(t, "SetMode") and rawget(t, "Get") and type(rawget(t, "_stack")) == "table" and #t._stack > 0 then
+                                BM = t
+                            end
+                            local items = rawget(t, "__items")
+                            if not SELECT and type(items) == "table" and rawget(items, "Select") and rawget(items, "None") and rawget(items, "Move") then
+                                SELECT = items.Select; NONE = items.None
+                            end
+                        end
                     end
                 end
             end
-            if okE then
-                pcall(function() SELECT = e.BuildingMode.Select end)
-                pcall(function() NONE = e.BuildingMode.None end)
+            -- sin el sistema de modos real, el modo toolbar nativo no puede cambiar el modo del juego: se queda apagado
+            if not (BM and SELECT) then
+                NB.on = false
+                if not IS_TOUCH_DEVICE then warn("[PAT NativeBar] game mode system not found (PC): native toolbar mode stays off") end
             end
-            local evs = folder:FindFirstChild("Events")
-            modeEvent = evs and evs:FindFirstChild("BuildingModeChanged")
         end
     end
 
