@@ -9170,7 +9170,6 @@ do local okK, errK = pcall(function()
     n = n + 1
     if n % 4000 == 0 then task.wait() end
    end
-   pcall(showToast, "Ctrl on: hid " .. C.count .. " link preview(s)", colorInfo)
   end)
  end
  function C.showLinks()
@@ -12296,7 +12295,6 @@ function PAT_FixIcon(label, url)
   if ok and r then
    PAT_ICONFIX[id] = r
    res = r
-   pcall(showToast, r.fixed > 0 and ("Rotate icon cleaned: " .. r.fixed .. " pixels set to pure white") or "Rotate icon is already pure white", colorInfo)
   else
    warn("[PAT] icon check unavailable: " .. tostring(r))
   end
@@ -13100,8 +13098,8 @@ local okUP, errUP = pcall(function()
   local r = UP.rec[o]
   if not r then r = { os = o.Size, op = o.Position }; UP.rec[o] = r
   else
-   if r.as and o.Size ~= r.as then r.os = o.Size end
-   if r.ap and o.Position ~= r.ap then r.op = o.Position end
+   if r.as and o.Size ~= r.as then r.os = o.Size; r.extra = nil end
+   if r.ap and o.Position ~= r.ap then r.op = o.Position; r.extra = nil end
   end
   return r
  end
@@ -13119,41 +13117,31 @@ local okUP, errUP = pcall(function()
   return r
  end
  local function addX(u, dx) return UDim2.new(u.X.Scale, u.X.Offset + dx, u.Y.Scale, u.Y.Offset) end
- function UP.stretchInner(f, extra)
+ local function geoStretch(o, parentW, extra)
+  local r = UP.snap(o)
+  local ax = o.AnchorPoint.X
+  local w0 = r.os.X.Scale * parentW + r.os.X.Offset
+  local l0 = r.op.X.Scale * parentW + r.op.X.Offset - ax * w0
+  local w = w0 + extra
+  UP.put(o, r, UDim2.new(0, w, r.os.Y.Scale, r.os.Y.Offset), UDim2.new(0, l0 + ax * w, r.op.Y.Scale, r.op.Y.Offset))
+  return w0
+ end
+ function UP.stretchInner(f, extra, origW)
   UP.stretched = true
-  local cats, sep = f:FindFirstChild("Scroller"), f:FindFirstChild("Separator")
-  local rc, delta = nil, 0
-  if cats and cats:IsA("GuiObject") then
-   rc = UP.snap(cats)
-   local cw = rc.os.X.Offset
-   if rc.os.X.Scale == 0 and cw > 0 then delta = math.min(math.max(0, math.floor(f.Size.X.Offset * 0.30) - cw), extra * 0.7) end
-  end
-  local gridExtra = extra - delta
-  if rc then
-   UP.put(cats, rc, addX(rc.os, delta), nil)
-   for _, b in ipairs(cats:GetChildren()) do
-    if b:IsA("GuiButton") then
-     local rb = UP.snap(b)
-     if rb.os.X.Scale == 0 and rb.os.X.Offset > 0 then UP.put(b, rb, addX(rb.os, delta), nil) end
-    end
-   end
-  end
-  if sep and sep:IsA("GuiObject") then
-   local rs = UP.snap(sep)
-   if rs.op.X.Scale == 0 then UP.put(sep, rs, nil, addX(rs.op, delta)) end
-  end
+  local k = UP.k()
+  UP.dumpLayout(f)
   for _, e in ipairs(categoryScrollers(f)) do
-   local fr, sc = e.frame, e.scroller
-   local rfr, rsc = UP.snap(fr), UP.snap(sc)
-   local fw = rfr.os.X
-   if fw.Scale == 0 then UP.put(fr, rfr, addX(rfr.os, gridExtra), addX(rfr.op, delta))
-   else UP.put(fr, rfr, addX(rfr.os, -delta), addX(rfr.op, delta)) end
-   if rsc.os.X.Scale == 0 and rsc.os.X.Offset > 0 then UP.put(sc, rsc, addX(rsc.os, gridExtra), nil) end
+   local sc = e.scroller
+   local fw0 = geoStretch(e.frame, origW, extra)
+   geoStretch(sc, fw0, extra)
    local g = sc:FindFirstChildOfClass("UIGridLayout")
    if g then
     local rg = UP.gsnap(g)
-    local innerW = sc.AbsoluteWindowSize.X / UP.k()
-    local cw = math.floor((innerW - 5 * rg.cp.X.Offset - 2) / 6)
+    local win = sc.AbsoluteWindowSize.X
+    if win <= 0 then win = sc.AbsoluteSize.X - sc.ScrollBarThickness end
+    local pad = sc:FindFirstChildOfClass("UIPadding")
+    local innerW = win / k - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
+    local cw = math.floor((innerW - 5 * rg.cp.X.Offset - 4) / 6)
     if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 and innerW > 0 and cw >= 40 then
      local cs = UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.2, cw / rg.cs.X.Offset))
      if g.CellSize ~= cs or g.HorizontalAlignment ~= Enum.HorizontalAlignment.Left then
@@ -13170,13 +13158,40 @@ local okUP, errUP = pcall(function()
    end
   end
  end
+ function UP.dumpLayout(f)
+  if UP.dumped or not (writefile and f and f.Parent) then return end
+  UP.dumped = true
+  task.delay(3, function()
+   pcall(function()
+    local out, k = {}, UP.k()
+    local function walk(o, d)
+     if d > 4 then return end
+     for _, c in ipairs(o:GetChildren()) do
+      if c:IsA("GuiObject") or c:IsA("UILayout") or c:IsA("UIPadding") then
+       local line = string.rep("  ", d) .. c.ClassName .. " " .. c.Name
+       if c:IsA("GuiObject") then
+        line = line .. string.format(" vis=%s pos=%s size=%s anchor=%s abs=(%.0f,%.0f %.0fx%.0f)", tostring(c.Visible), tostring(c.Position), tostring(c.Size), tostring(c.AnchorPoint), c.AbsolutePosition.X / k, c.AbsolutePosition.Y / k, c.AbsoluteSize.X / k, c.AbsoluteSize.Y / k)
+       end
+       out[#out + 1] = line
+       if not (c.Parent and c.Parent:IsA("ScrollingFrame") and c:IsA("GuiButton")) then walk(c, d + 1) end
+      end
+     end
+    end
+    out[#out + 1] = string.format("picker size=%s pos=%s anchor=%s gx=%s", tostring(f.Size), tostring(f.Position), tostring(f.AnchorPoint), tostring(UP.gx))
+    walk(f, 1)
+    writefile("PiggyPickerLayout.txt", table.concat(out, "\n"))
+   end)
+  end)
+ end
  function UP.unstretchInner()
   if not UP.stretched then return end
   UP.stretched = false
+  UP.gx = 0
+  UP.wst = nil
   for o, r in pairs(UP.rec) do
    if o.Parent and o ~= UP.picker and r.as then
     o.Size = r.os; if r.ap then o.Position = r.op end
-    r.as, r.ap = nil, nil
+    r.as, r.ap, r.extra = nil, nil, nil
    end
   end
   for g, r in pairs(UP.grec) do
@@ -13198,16 +13213,25 @@ local okUP, errUP = pcall(function()
   if ph <= 0 then return end
   local rf = UP.snap(f)
   local origW = rf.os.X.Offset
-  local wide = UP.wide and not IS_MOBILE and origW > 500
-  local newW = origW
+  local big = UP.wide and not IS_MOBILE and origW > 500
+  local wide = big and not UP.wideFailed
+  local scaled = big and UP.wideFailed
+  local newW, s = origW, 1
   if wide then newW = math.floor(math.max(origW, math.min(pw * 0.67, pw - 16))) end
-  local leftEdge = (pw - newW) / 2
+  if scaled then s = math.clamp(math.min(pw * 0.67, pw - 16) / origW, 1, 1.6) end
+  local leftEdge = (pw - newW * s) / 2
   local topMargin = (leftEdge < 200) and 50 or 12
   local avail = ph - 104 - topMargin
-  local want = math.max(200, math.floor(math.min(avail, wide and math.max(420, ph * 0.5) or 420)))
+  if scaled then s = math.max(1, math.min(s, avail / 200)) end
+  local want = math.max(200, math.floor(math.min(avail / s, big and math.max(420, ph * 0.5 / s) or 420)))
   UP.put(f, rf, UDim2.new(rf.os.X.Scale, newW, 0, want), nil)
+  local us = f:FindFirstChild("PAT_PickerScale")
+  if s > 1.001 then
+   if not us then us = Instance.new("UIScale"); us.Name = "PAT_PickerScale"; us.Parent = f end
+   if math.abs(us.Scale - s) > 0.001 then us.Scale = s end
+  elseif us then us:Destroy() end
   if wide and newW > origW then
-   local okS, eS = pcall(UP.stretchInner, f, newW - origW)
+   local okS, eS = pcall(UP.stretchInner, f, newW - origW, origW)
    if not okS and not UP.warned then UP.warned = true; warn("[PAT UIPlus] stretch failed: " .. tostring(eS)) end
   else UP.unstretchInner() end
  end
@@ -13252,6 +13276,7 @@ local okUP, errUP = pcall(function()
   local f = UP.picker
   pcall(UP.unstretchInner)
   if f and f.Parent then
+   local us = f:FindFirstChild("PAT_PickerScale"); if us then us:Destroy() end
    local rf = UP.rec[f]
    local w = rf and rf.os.X.Offset or f.Size.X.Offset
    f.Size = UDim2.new(f.Size.X.Scale, w, 0, (w > 500) and 420 or 200)
@@ -13618,4 +13643,3 @@ local okTh, errTh = pcall(function()
 end)
 if not okTh then warn("[PAT Theme] failed to start: " .. tostring(errTh)) end
 end
-pcall(function() showToast("PAT build r15 loaded", colorInfo) end)
