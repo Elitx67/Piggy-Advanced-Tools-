@@ -1111,7 +1111,7 @@ function showToast(text, bgColor)
   end
  end)
 end
-snapMemory = { move="0.5", rotate="15", scale="1" }
+snapMemory = { move="0.5", rotate="15", scale="1", build="4.5" }
 PAT_Set = { file = folderName .. "/PAT_Settings.json", data = {} }
 pcall(function() if makefolder and isfolder and not isfolder(folderName) then makefolder(folderName) end end)
 pcall(function()
@@ -1128,6 +1128,40 @@ end
 function PAT_Set.set(k, v) PAT_Set.data[k] = v; PAT_Set.save() end
 PAT_CTRL = PAT_CTRL or { on = false, show = true }
 PAT_CTRL.on = false
+PAT_BG = PAT_BG or { cur = 4.5, active = false }
+function PAT_BG.find()
+ if PAT_BG.list and #PAT_BG.list > 0 and os.clock() - (PAT_BG.at or 0) < 20 then return PAT_BG.list, PAT_BG.places end
+ if os.clock() - (PAT_BG.tried or -10) < 2 then return PAT_BG.list or {}, PAT_BG.places or {} end
+ PAT_BG.tried = os.clock()
+ local logic, places = {}, {}
+ pcall(function()
+  for _, t in ipairs(getgc(true)) do
+   if type(t) == "table" then
+    local okm, mt = pcall(getmetatable, t)
+    if okm and type(mt) == "table" then
+     local idx = rawget(mt, "__index")
+     if type(idx) == "table" then
+      if rawget(idx, "CalculatePlacementCFrame") and type(rawget(t, "GridUnit")) == "number" then logic[#logic + 1] = t
+      elseif rawget(idx, "ClearBlockPreview") and rawget(idx, "SetBlock") then places[#places + 1] = t end
+     end
+    end
+   end
+  end
+ end)
+ PAT_BG.list, PAT_BG.places, PAT_BG.at = logic, places, os.clock()
+ return logic, places
+end
+function PAT_BG.apply(v)
+ PAT_BG.cur = v
+ local logic, places = PAT_BG.find()
+ if #logic == 0 then
+  if not PAT_BG.warned then PAT_BG.warned = true; warn("[PAT] placement grid unavailable in this game version") end
+  return false
+ end
+ for _, o in ipairs(logic) do pcall(function() o.GridUnit = v end) end
+ for _, o in ipairs(places) do pcall(function() o.gridUnit = v; o.gridSize = Vector3.new(v, v, v); o.GridSize = Vector3.new(v, v, v) end) end
+ return true
+end
 if type(PAT_Set.data.snap) == "table" then
  for _, k in ipairs({"move", "rotate", "scale"}) do
   if PAT_Set.data.snap[k] then snapMemory[k] = tostring(PAT_Set.data.snap[k]) end
@@ -8406,7 +8440,7 @@ do
  local presetLayout=Instance.new("UIListLayout",presetRow); presetLayout.FillDirection=Enum.FillDirection.Horizontal; presetLayout.Padding=UDim.new(0,4)
  for _,val in ipairs(presetValues) do
   local pb=Instance.new("TextButton",presetRow); pb.Size=UDim2.new(0.135,0,1,0); pb.BackgroundColor3=toolColors.inner; pb.Text=tostring(val); pb.TextColor3=TEXT_COLOR; pb.Font=Enum.Font.GothamBold; pb.TextSize=IS_MOBILE and 13 or 11; Instance.new("UICorner",pb).CornerRadius=UDim.new(0,6)
-  pb.MouseButton1Click:Connect(function() snapInput.Text=tostring(val); snapMemory.move=tostring(val); snapMemory.rotate=tostring(val); snapMemory.scale=tostring(val); PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale}); playUISound() end)
+  pb.MouseButton1Click:Connect(function() snapInput.Text=tostring(val); snapMemory.move=tostring(val); snapMemory.rotate=tostring(val); snapMemory.scale=tostring(val); snapMemory.build=tostring(val); if PAT_BG.active then PAT_BG.apply(val) end; PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale}); playUISound() end)
  end
  local tutorialCard=Instance.new("Frame",scroll); tutorialCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 400 or 400); tutorialCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",tutorialCard).CornerRadius=UDim.new(0,12)
  local tutorialTitle=Instance.new("TextLabel",tutorialCard); tutorialTitle.Size=UDim2.new(1,0,0,24); tutorialTitle.Position=UDim2.new(0,0,0,4); tutorialTitle.BackgroundTransparency=1; tutorialTitle.Text=IS_MOBILE and "touch guide" or "keyboard shortcuts (PC)"; tutorialTitle.TextColor3=TEXT_COLOR; tutorialTitle.Font=Enum.Font.GothamBold; tutorialTitle.TextSize=IS_MOBILE and 15 or 13
@@ -12283,8 +12317,10 @@ function PAT_FixIcon(label, url)
    for i = 0, n - 1 do
     local o = i * 4
     local r, g, b, a = buffer.readu8(buf, o), buffer.readu8(buf, o + 1), buffer.readu8(buf, o + 2), buffer.readu8(buf, o + 3)
-    if a >= 96 and (r * 30 + g * 59 + b * 11) / 100 >= 140 and (r < 255 or g < 255 or b < 255 or a < 255) then
-     buffer.writeu8(buf, o, 255); buffer.writeu8(buf, o + 1, 255); buffer.writeu8(buf, o + 2, 255); buffer.writeu8(buf, o + 3, 255)
+    if a > 0 then
+     buffer.writeu8(buf, o, 255)
+     buffer.writeu8(buf, o + 1, 255)
+     buffer.writeu8(buf, o + 2, 255)
      fixed = fixed + 1
     end
     if i % 200000 == 0 then task.wait() end
@@ -12564,11 +12600,11 @@ end
    b.Position = UDim2.new(0, M + (slot - 1) * (S + GAP), 1, -M)
    b.Visible = vis
   end
-  if NB.copyMoved then put(copyToolBtn, 1, t == "move") end
+  if NB.copyMoved then put(copyToolBtn, 1, t == "move" or (NB.layoutActive and (t == "rotate" or t == "scale"))) end
   if not (NB.layoutActive and UI.multi) then return end
   utilityBtn.Visible = false; multiSelectBtn.Visible = false
-  put(UI.util, (t == "scale") and 1 or 2, t == "move" or t == "scale")
-  put(UI.multi, (t == "move") and 3 or 1, t == "move" or t == "rotate")
+  put(UI.util, 2, t == "move" or t == "scale")
+  put(UI.multi, (t == "move" or t == "scale") and 3 or 2, t == "move" or t == "rotate" or t == "scale")
   local gHt = gridFrame.Size.Y.Offset
   local gW = IS_MOBILE and 82 or 80
   gridFrame.AnchorPoint = Vector2.new(1, 1); gridFrame.Size = UDim2.fromOffset(gW, gHt)
@@ -12581,8 +12617,8 @@ end
    gridFrame.Position = UDim2.new(0.5, -160, 1, -13)
    UI.gridLabel.Position = UDim2.new(0.5, -160, 1, -13 - gHt - 2)
   end
-  UI.gridLabel.Text = (t == "rotate") and "Rotate Snap" or "Grid Divider"
-  UI.gridLabel.Visible = (t ~= nil)
+  UI.gridLabel.Text = NB.build and "Placement Grid" or ((t == "rotate") and "Rotate Snap" or "Grid Divider")
+  UI.gridLabel.Visible = (t ~= nil) or NB.build == true
  end
  function NB.layoutApply()
   if NB.layoutActive then return end
@@ -12643,7 +12679,7 @@ end
  end
  function NB.refresh()
   NB.checkCandidate()
-  if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil end
+  if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil or NB.build == true end
   if NB.rot and NB.rot.Parent then
    local ic = NB.rot:FindFirstChild("PAT_RotateIcon")
    if ic then ic.ImageColor3 = (NB.tool == "rotate") and IC_ACTIVE or IC_BASE; ic.ImageTransparency = 0 end
@@ -12784,7 +12820,7 @@ end
    ic.Name = "PAT_RotateIcon"; ic.Image = ROT_ICON
    ic.ImageRectOffset = Vector2.new(0, 0); ic.ImageRectSize = Vector2.new(0, 0); ic.ScaleType = Enum.ScaleType.Stretch
    ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5); ic.Size = UDim2.fromScale(1, 1)
-   ic.BackgroundTransparency = 1; ic.ImageColor3 = IC_BASE; ic.ImageTransparency = 0; ic.ZIndex = 2
+   ic.ImageColor3 = Color3.new(1, 1, 1); ic.ImageTransparency = 0; ic.BackgroundTransparency = 1; ic.ZIndex = 2
    for _, c in ipairs(ic:GetChildren()) do if c:IsA("UIGradient") then c:Destroy() end end
    task.spawn(PAT_FixIcon, ic, ROT_ICON)
   end
@@ -12806,12 +12842,21 @@ end
   end)
   NB.applyNativeUI()
   NB.hookAux()
-  pcall(function() showToast("Native toolbar: Rotate added", colorInfo) end)
   return true
  end
+ snapInput.FocusLost:Connect(function()
+  if PAT_BG.active then
+   local v = tonumber(snapInput.Text)
+   if v and v > 0 then snapMemory.build = tostring(v); PAT_BG.apply(v) end
+  end
+ end)
  if modeEvent then
   track(modeEvent.Event:Connect(function(name)
+   local wasBG = PAT_BG.active
+   NB.build = false; PAT_BG.active = false
+   if wasBG and name ~= "Build" then pcall(PAT_BG.apply, 4.5) end
    if not NB.active() then return end
+   NB.build = (name == "Build"); PAT_BG.active = NB.build
    if name == "Move" or name == "Resize" then
     local t = (name == "Move") and "move" or "scale"
     task.defer(function()
@@ -12825,6 +12870,11 @@ end
     NB.other = true; NB.tool = nil
     pcall(clearH, true); currentMode = "None"; pcall(updateGridUI, false)
     NB.updateAux()
+    if NB.build then
+     snapInput.Text = snapMemory.build or "4.5"
+     pcall(PAT_BG.apply, tonumber(snapMemory.build) or 4.5)
+    end
+    NB.refresh()
    end
   end))
  end
