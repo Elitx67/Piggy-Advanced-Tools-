@@ -903,7 +903,7 @@ do
     end
    end
    local ns = sz0 + g
-   if ns.X < 0.05 or ns.Y < 0.05 or ns.Z < 0.05 or ns.X >= 2048 or ns.Y >= 2048 or ns.Z >= 2048 then return false end
+   if (ns.X ~= sz0.X and (ns.X < 0.05 or ns.X >= 2048)) or (ns.Y ~= sz0.Y and (ns.Y < 0.05 or ns.Y >= 2048)) or (ns.Z ~= sz0.Z and (ns.Z < 0.05 or ns.Z >= 2048)) then return false end
    new[p] = { cf0 + mv, ns }
   end
   for p, v in pairs(new) do p.CFrame = v[1]; p.Size = v[2] end
@@ -13141,9 +13141,13 @@ local okUP, errUP = pcall(function()
     if win <= 0 then win = sc.AbsoluteSize.X - sc.ScrollBarThickness end
     local pad = sc:FindFirstChildOfClass("UIPadding")
     local innerW = win / k - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
-    local cw = math.floor((innerW - 5 * rg.cp.X.Offset - 4) / 6)
+    local cw = 0
+    for _, c in ipairs({ 10, 8, 6 }) do
+     cw = math.floor((innerW - (c - 1) * rg.cp.X.Offset - 4) / c)
+     if cw >= 56 then break end
+    end
     if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 and innerW > 0 and cw >= 40 then
-     local cs = UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.2, cw / rg.cs.X.Offset))
+     local cs = UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.3, cw / rg.cs.X.Offset))
      if g.CellSize ~= cs or g.HorizontalAlignment ~= Enum.HorizontalAlignment.Left then
       if not rg.ha then rg.ha = g.HorizontalAlignment end
       g.HorizontalAlignment = Enum.HorizontalAlignment.Left
@@ -13217,13 +13221,13 @@ local okUP, errUP = pcall(function()
   local wide = big and not UP.wideFailed
   local scaled = big and UP.wideFailed
   local newW, s = origW, 1
-  if wide then newW = math.floor(math.max(origW, math.min(pw * 0.67, pw - 16))) end
-  if scaled then s = math.clamp(math.min(pw * 0.67, pw - 16) / origW, 1, 1.6) end
+  if wide then newW = math.floor(math.max(origW, math.min(pw * 0.82, pw - 16))) end
+  if scaled then s = math.clamp(math.min(pw * 0.82, pw - 16) / origW, 1, 1.6) end
   local leftEdge = (pw - newW * s) / 2
   local topMargin = (leftEdge < 200) and 50 or 12
   local avail = ph - 104 - topMargin
   if scaled then s = math.max(1, math.min(s, avail / 200)) end
-  local want = math.max(200, math.floor(math.min(avail / s, big and math.max(420, ph * 0.5 / s) or 420)))
+  local want = math.max(200, math.floor(math.min(avail / s, big and math.max(420, ph * 0.6 / s) or 420)))
   UP.put(f, rf, UDim2.new(rf.os.X.Scale, newW, 0, want), nil)
   local us = f:FindFirstChild("PAT_PickerScale")
   if s > 1.001 then
