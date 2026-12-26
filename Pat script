@@ -7248,9 +7248,10 @@ local bsStroke = Instance.new("UIStroke", boxSelectFrame)
 bsStroke.Color = Color3.fromRGB(80, 120, 255); bsStroke.Thickness = 3; bsStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 boxSelectLabel = Instance.new("TextLabel", MainUI)
 boxSelectLabel.Name = "BoxSelectLabel"
-boxSelectLabel.Size = UDim2.fromOffset(IS_MOBILE and 200 or 180, IS_MOBILE and 34 or 30)
+boxSelectLabel.Size = UDim2.fromOffset(360, 64)
 boxSelectLabel.AnchorPoint = Vector2.new(0.5, 0)
-boxSelectLabel.Position = UDim2.new(0.5, 0, 0, IS_MOBILE and 24 or 10)
+boxSelectLabel.Position = UDim2.new(0.5, 0, 0, 190)
+boxSelectLabel.TextWrapped = true
 boxSelectLabel.BackgroundColor3 = Color3.fromRGB(80, 120, 255)
 boxSelectLabel.BackgroundTransparency = 0.15
 boxSelectLabel.Text = "box select: drag to select"
@@ -7286,52 +7287,64 @@ local function updateBoxFrameFromCorners(a, b)
 end
 local _bsLastUpdate = 0
 PAT_BOX = { token = 0, ready = false }
+local function boxRoots()
+ local list = {}
+ for _, name in ipairs({"BuildModel", "LoadedMap"}) do
+  local r = workspace:FindFirstChild(name)
+  if r then list[#list+1] = r end
+ end
+ if #list == 0 then list[1] = workspace end
+ return list
+end
+local function boxAdd(obj, cache, multi)
+ if not (obj:IsA("Model") or obj:IsA("BasePart")) then return end
+ if obj:IsA("Terrain") or obj.Name == "Baseplate" then return end
+ if obj:IsA("BasePart") then
+  if obj.Name == "MouseFilterPart" or obj.Name == "base" then return end
+  local block = PAT_BlockOf(obj)
+  if block then
+   if multi[block] == nil then multi[block] = PAT_IsMulti(block) end
+   if multi[block] then
+    if isSelectableHit(obj) and validVec(obj.Size) then cache[#cache+1] = {t = block, cf = obj.CFrame, size = obj.Size} end
+    return
+   end
+  end
+  if obj.Parent and obj.Parent:IsA("Model") and obj.Parent:FindFirstChild("ColorPart") then return end
+ end
+ if obj:FindFirstChildOfClass("Humanoid") or not isSelectableHit(obj) then return end
+ local cf, size, target
+ if obj:IsA("Model") then
+  local pb = PAT_BlockOf(obj)
+  if pb and pb ~= obj then return end
+  cf, size = obj:GetBoundingBox()
+  target = obj
+ else
+  cf, size = obj.CFrame, obj.Size
+  target = getRealTarget(obj)
+ end
+ if target and cf and size and validVec(size) then cache[#cache+1] = {t = target, cf = cf, size = size} end
+end
 local function buildBoxSelectCache()
  PAT_BOX.token = PAT_BOX.token + 1
  PAT_BOX.ready = false
- local token, cache, step = PAT_BOX.token, {}, 0
+ PAT_BOX.err = nil
+ local token, cache = PAT_BOX.token, {}
  bsCache = cache
- local root = workspace:FindFirstChild("BuildModel")
- if not root or #root:GetChildren() == 0 then root = workspace:FindFirstChild("LoadedMap") or workspace end
  task.spawn(function()
- local multi = {}
- for _, obj in ipairs(root:GetDescendants()) do
-  step = step + 1
-  if step % 500 == 0 then task.wait() end
-  if token ~= PAT_BOX.token then return end
-  if obj:IsA("BasePart") and obj.Name ~= "MouseFilterPart" and obj.Name ~= "base" then
-   local block = PAT_BlockOf(obj)
-   if block then
-    if multi[block] == nil then multi[block] = PAT_IsMulti(block) end
-    if multi[block] and isSelectableHit(obj) and validVec(obj.Size) then
-     cache[#cache+1] = {t = block, cf = obj.CFrame, size = obj.Size}
+  local ok, err = pcall(function()
+   local multi, step = {}, 0
+   for _, root in ipairs(boxRoots()) do
+    for _, obj in ipairs(root:GetDescendants()) do
+     step = step + 1
+     if step % 500 == 0 then task.wait() end
+     if token ~= PAT_BOX.token then return end
+     local good, why = pcall(boxAdd, obj, cache, multi)
+     if not good then PAT_BOX.err = tostring(why) end
     end
    end
-  end
-  if obj:IsA("Model") or obj:IsA("BasePart") then
-   local isSelectable = true
-   if obj:IsA("Terrain") or obj.Name == "Baseplate" then isSelectable = false end
-   if isSelectable and obj:IsA("BasePart") then
-    if obj.Name == "MouseFilterPart" or obj.Name == "base" then isSelectable = false
-    elseif obj.Parent and obj.Parent:IsA("Model") and obj.Parent:FindFirstChild("ColorPart") then isSelectable = false end
-   end
-   if isSelectable and obj:FindFirstChildOfClass("Humanoid") then isSelectable = false end
-   if isSelectable and obj:IsA("Model") then
-    local pb = PAT_BlockOf(obj)
-    if pb and pb ~= obj then isSelectable = false end
-   end
-   if isSelectable and not isSelectableHit(obj) then isSelectable = false end
-   if isSelectable then
-    local cf, size
-    if obj:IsA("Model") then cf, size = obj:GetBoundingBox() else cf, size = obj.CFrame, obj.Size end
-    if cf and size and validVec(size) then
-     local realT = obj:IsA("Model") and obj or getRealTarget(obj)
-      if realT then cache[#cache+1] = {t = realT, cf = cf, size = size} end
-     end
-    end
-   end
-  end
- if token == PAT_BOX.token then PAT_BOX.ready = true end
+  end)
+  if not ok then PAT_BOX.err = tostring(err) end
+  if token == PAT_BOX.token then PAT_BOX.ready = true end
  end)
 end
 local function boxTest(e, minX, minY, maxX, maxY, centerOnly)
@@ -7367,43 +7380,67 @@ local function updateLiveBoxSelect()
  end
  boxSelectLabel.Text = "box select: ~" .. count .. " blocks"
 end
+local function boxRayPick(minX, minY, maxX, maxY, picked, seen)
+ local params = RaycastParams.new()
+ params.FilterType = Enum.RaycastFilterType.Exclude
+ params.FilterDescendantsInstances = {lp.Character, proxyPart, rotateProxy, negateProxy, globalMoveProxy}
+ local firstHit = "nada"
+ for ix = 0, 16 do
+  for iy = 0, 16 do
+   local ray = cam:ViewportPointToRay(minX + (maxX - minX) * ix / 16, minY + (maxY - minY) * iy / 16)
+   local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
+   local hit = result and result.Instance
+   if hit then
+    if ix == 8 and iy == 8 then firstHit = hit:GetFullName() end
+    if PAT_BlockOf(hit) and isSelectableHit(hit) then
+     local target = getRealTarget(hit)
+     if target and not seen[target] then seen[target] = true; picked[#picked+1] = target end
+    end
+   end
+  end
+ end
+ return firstHit
+end
 local function finishBoxSelect()
  local minX, minY, maxX, maxY = boxRect()
+ if PAT_BOX.rect then minX, minY, maxX, maxY = table.unpack(PAT_BOX.rect) end
+ PAT_BOX.rect = nil
  boxSelectFrame.Visible = false
  boxSelectActive = false
  if (maxX - minX) < 8 or (maxY - minY) < 8 or not bsCache then
+  boxSelectLabel.Text = "box select: usa dos dedos"
   bsCache = nil; unlockCamera(); return
  end
  local cache, token = bsCache, PAT_BOX.token
  PAT_BOX.busy = true
+ local function step(name, fn)
+  local ok, err = pcall(fn)
+  if not ok then warn("[PAT] box select " .. name .. ": " .. tostring(err)); PAT_BOX.err = name .. ": " .. tostring(err) end
+ end
  task.spawn(function()
-  while not PAT_BOX.ready and token == PAT_BOX.token do
+  local picked, seen, center = {}, {}, "nada"
+  local deadline = tick() + 10
+  while not PAT_BOX.ready and token == PAT_BOX.token and tick() < deadline do
    boxSelectLabel.Text = "reading build..."
    task.wait()
   end
   if token ~= PAT_BOX.token then return end
-  local picked, seen = {}, {}
-  for i, e in ipairs(cache) do
-   if e.t.Parent and not seen[e.t] and boxTest(e, minX, minY, maxX, maxY, false) then
-    seen[e.t] = true
-    picked[#picked+1] = e.t
+  step("scan", function()
+   for i, e in ipairs(cache) do
+    if e.t.Parent and not seen[e.t] and boxTest(e, minX, minY, maxX, maxY, false) then
+     seen[e.t] = true
+     picked[#picked+1] = e.t
+    end
+    if i % 1000 == 0 then task.wait() end
    end
-   if i % 250 == 0 then
-    boxSelectLabel.Text = "selecting " .. #picked .. "..."
-    task.wait()
-    if token ~= PAT_BOX.token then return end
-   end
-  end
+  end)
+  if token ~= PAT_BOX.token then return end
+  if #picked == 0 then step("ray", function() center = boxRayPick(minX, minY, maxX, maxY, picked, seen) end) end
   bsCache = nil
+  PAT_BOX.busy = false
   unlockCamera()
-  boxSelectLabel.Text = "box select: " .. #picked .. " selected"
   selectedObjects = picked
   targetPart = picked[#picked]
-  PAT_BOX.busy = false
-  local function step(name, fn)
-   local ok, err = pcall(fn)
-   if not ok then warn("[PAT] box select " .. name .. ": " .. tostring(err)) end
-  end
   if targetPart then
    step("proxy", updateProxy)
    outline.LineThickness = outlineThickness
@@ -7416,6 +7453,11 @@ local function finishBoxSelect()
    proxyPart.CFrame = CFrame.new(0, 10000, 0)
    step("panel", updatePanel)
   end
+  local info = "objetos " .. #cache .. " | seleccionados " .. #picked
+  if #picked == 0 then info = info .. " | centro " .. center end
+  if PAT_BOX.err then info = info .. " | error " .. PAT_BOX.err end
+  boxSelectLabel.Text = info
+  warn("[PAT] box select: " .. info)
  end)
 end
 track(Services.UserInput.InputBegan:Connect(function(input, processed)
@@ -7425,6 +7467,7 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if PAT_BOX.busy then return end
  if bsTouchA == nil then
   bsTouchA = {id=input, pos=Vector2.new(input.Position.X, input.Position.Y)}
+  PAT_BOX.rect = nil
   boxSelectFrame.Position = UDim2.fromOffset(input.Position.X - 1, input.Position.Y - 1)
   boxSelectFrame.Size = UDim2.fromOffset(2, 2)
   boxSelectFrame.Visible = true
@@ -7434,6 +7477,7 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  elseif bsTouchB == nil and input ~= bsTouchA.id then
   bsTouchB = {id=input, pos=Vector2.new(input.Position.X, input.Position.Y)}
   updateBoxFrameFromCorners(bsTouchA.pos, bsTouchB.pos)
+  PAT_BOX.rect = {boxRect()}
  end
 end))
 track(Services.UserInput.InputChanged:Connect(function(input)
@@ -7447,8 +7491,9 @@ track(Services.UserInput.InputChanged:Connect(function(input)
   end
   if bsTouchA and bsTouchB then
    updateBoxFrameFromCorners(bsTouchA.pos, bsTouchB.pos)
+   PAT_BOX.rect = {boxRect()}
    updateLiveBoxSelect()
-  elseif bsTouchA then
+  elseif bsTouchA and not PAT_BOX.rect then
    boxSelectFrame.Position = UDim2.fromOffset(bsTouchA.pos.X - 1, bsTouchA.pos.Y - 1)
    boxSelectFrame.Size = UDim2.fromOffset(2, 2)
   end
@@ -7484,6 +7529,7 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
  if processed or PAT_BOX.busy then return end
  boxSelectStartPos = Vector2.new(input.Position.X, input.Position.Y)
+ PAT_BOX.rect = nil
  boxSelectFrame.Position = UDim2.fromOffset(input.Position.X, input.Position.Y)
  boxSelectFrame.Size = UDim2.fromOffset(0, 0)
  boxSelectFrame.Visible = true
@@ -10090,7 +10136,7 @@ function selectTarget(realTarget)
  return false
 end
 function tapSelectAllowed()
- if not tapToSelectEnabled or negateMode or isDragging then return false end
+ if not tapToSelectEnabled or negateMode or isDragging or boxSelectModeEnabled then return false end
  if currentMode=="select" or currentMode=="hold" then return true end
  if currentMode=="f3x" and PAT_F3X and PAT_F3X.selectOnTap then return true end
  return multiSelectEnabled and (currentMode=="move" or currentMode=="rotate" or currentMode=="scale")
