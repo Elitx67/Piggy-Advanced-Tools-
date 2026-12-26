@@ -843,7 +843,7 @@ do
   if c then return c end
   local r = PAT_RS.EMBED[container.Name] or PAT_RS.fromGame(container.Name)
   c = { ok = PAT_RS.isResizable(container), faces = (r and r.faces) or ALL6, sticky = r and r.sticky, cons = r and r.cons }
-  PAT_RS.cache[container] = c
+  if c.ok then PAT_RS.cache[container] = c end
   return c
  end
  function PAT_RS.infoFor(obj)
@@ -1127,6 +1127,7 @@ function PAT_Set.save()
 end
 function PAT_Set.set(k, v) PAT_Set.data[k] = v; PAT_Set.save() end
 PAT_CTRL = PAT_CTRL or { on = false, show = true }
+PAT_PO = PAT_PO or { on = true, skip = {} }
 PAT_CTRL.on = false
 PAT_BG = PAT_BG or { cur = 4.5, active = false }
 function PAT_BG.find()
@@ -1163,7 +1164,7 @@ function PAT_BG.apply(v)
  return true
 end
 if type(PAT_Set.data.snap) == "table" then
- for _, k in ipairs({"move", "rotate", "scale"}) do
+ for _, k in ipairs({"move", "rotate", "scale", "build"}) do
   if PAT_Set.data.snap[k] then snapMemory[k] = tostring(PAT_Set.data.snap[k]) end
  end
 end
@@ -1421,6 +1422,11 @@ track(Services.Run.RenderStepped:Connect(function()
    rsInf = inf
    if not inf.ok and PAT_RS.warned ~= cont then PAT_RS.warned = cont; pcall(showToast, "This block can't be resized", colorEliminarCard) end
   end
+ end
+ if currentMode=="scale" then
+  if rsInf and rsInf.ok then PAT_RS.lastOk = os.clock(); PAT_RS.lastInf = rsInf
+  elseif not rsInf and PAT_RS.lastInf and os.clock() - (PAT_RS.lastOk or 0) < 0.4 then rsInf = PAT_RS.lastInf
+  elseif not rsInf then rsInf = { ok = false, faces = {} } end
  end
  local visible=(currentMode=="scale" or currentMode=="mirrorCopy") and targetPart~=nil and targetPart.Parent~=nil and not (isBarHidden and hideHandlesOnClose) and not (rsInf and not rsInf.ok)
  if not visible then
@@ -8376,6 +8382,8 @@ createToggle("remote control",PAT_Remote.enabled,function(v) if PAT_Remote and P
 PAT_TapCard, PAT_TapSet = createToggle("tap to select",tapToSelectEnabled,function(v) tapToSelectEnabled=v end)
 createToggle("hide handles on close",hideHandlesOnClose,function(v) hideHandlesOnClose=v end)
 createToggle("resize modes panel (fixed face / factor)",true,function(v) PAT_RSP_ON=v end)
+createToggle("place over other blocks (bypass overlap check)",true,function(v) PAT_PO.on=v end)
+createToggle("light color picker (RGB panels)",true,function(v) PAT_LIGHTPICK_ON=v; if PAT_LIGHTPICK and PAT_LIGHTPICK.setOn then PAT_LIGHTPICK.setOn(v) end end)
 createToggle("ctrl button (hide other links preview when linking)",true,function(v) PAT_CTRL.show=v; if PAT_CTRL.on then if v and PAT_CTRL.hideLinks then PAT_CTRL.hideLinks() elseif PAT_CTRL.showLinks then PAT_CTRL.showLinks() end end end)
 createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if PAT_PBMCCard then PAT_PBMCCard.Visible=v end; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
 PAT_PBMCCard = createToggle("Curly's game creator (pbmc) rotate handle",false,function(v)
@@ -8440,7 +8448,7 @@ do
  local presetLayout=Instance.new("UIListLayout",presetRow); presetLayout.FillDirection=Enum.FillDirection.Horizontal; presetLayout.Padding=UDim.new(0,4)
  for _,val in ipairs(presetValues) do
   local pb=Instance.new("TextButton",presetRow); pb.Size=UDim2.new(0.135,0,1,0); pb.BackgroundColor3=toolColors.inner; pb.Text=tostring(val); pb.TextColor3=TEXT_COLOR; pb.Font=Enum.Font.GothamBold; pb.TextSize=IS_MOBILE and 13 or 11; Instance.new("UICorner",pb).CornerRadius=UDim.new(0,6)
-  pb.MouseButton1Click:Connect(function() snapInput.Text=tostring(val); snapMemory.move=tostring(val); snapMemory.rotate=tostring(val); snapMemory.scale=tostring(val); snapMemory.build=tostring(val); if PAT_BG.active then PAT_BG.apply(val) end; PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale}); playUISound() end)
+  pb.MouseButton1Click:Connect(function() snapInput.Text=tostring(val); snapMemory.move=tostring(val); snapMemory.rotate=tostring(val); snapMemory.scale=tostring(val); snapMemory.build=tostring(val); if PAT_BG.active then PAT_BG.apply(val) end; PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale,build=snapMemory.build}); playUISound() end)
  end
  local tutorialCard=Instance.new("Frame",scroll); tutorialCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 400 or 400); tutorialCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",tutorialCard).CornerRadius=UDim.new(0,12)
  local tutorialTitle=Instance.new("TextLabel",tutorialCard); tutorialTitle.Size=UDim2.new(1,0,0,24); tutorialTitle.Position=UDim2.new(0,0,0,4); tutorialTitle.BackgroundTransparency=1; tutorialTitle.Text=IS_MOBILE and "touch guide" or "keyboard shortcuts (PC)"; tutorialTitle.TextColor3=TEXT_COLOR; tutorialTitle.Font=Enum.Font.GothamBold; tutorialTitle.TextSize=IS_MOBILE and 15 or 13
@@ -8891,6 +8899,22 @@ function PAT_Clone.readTargets(g, ctx)
  end
  return out
 end
+function PAT_CloneSound()
+ task.spawn(function()
+  pcall(function()
+   if not (isfile and writefile and getcustomasset) then return end
+   local file = "clone.mp3"
+   if not isfile(file) then writefile(file, game:HttpGet("https://raw.githubusercontent.com/Elitx67/Copy-sound/main/clone.mp3")) end
+   local snd = PAT_CLONE_SND
+   if not (snd and snd.Parent) then
+    snd = Instance.new("Sound"); snd.Name = "PAT_CloneSound"; snd.Volume = 1
+    snd.SoundId = getcustomasset(file); snd.Parent = game:GetService("SoundService")
+    trackInst(snd); PAT_CLONE_SND = snd
+   end
+   snd:Play()
+  end)
+ end)
+end
 function PAT_Clone.run(items)
  local functions = getFunctions()
  if not functions then return {}, #items end
@@ -8964,6 +8988,7 @@ function PAT_Clone.run(items)
  end
  if failed > 0 then showToast("Could not copy " .. failed .. " block(s)", colorEliminarCard) end
  if #created > 0 and PAT_Hist and PAT_Hist.pushCreate then pcall(PAT_Hist.pushCreate, created); if PAT_Hist.blink and not PAT_Hist.busy then pcall(PAT_Hist.blink, created) end end
+ if #created > 0 then PAT_CloneSound(); showToast("Blocks cloned: " .. #created, colorInfo) end
  return created, failed, map
 end
 performMirrorCopy=function(face)
@@ -9277,6 +9302,393 @@ do local okK, errK = pcall(function()
  end))
  C.refresh = refresh
 end); if not okK then warn("[PAT] ctrl button: " .. tostring(errK)) end end
+
+
+do local okPO, errPO = pcall(function()
+ PAT_PO.skip = PAT_PO.skip or {}
+ PAT_PO.lines = PAT_PO.lines or {}
+ local function dbg(t)
+  PAT_PO.lines[#PAT_PO.lines + 1] = string.format("[%.2f] %s", os.clock(), t)
+  if #PAT_PO.lines > 200 then table.remove(PAT_PO.lines, 1) end
+  pcall(function() writefile("PiggyPlaceDebug.txt", table.concat(PAT_PO.lines, "\n")) end)
+ end
+ PAT_PO.dbg = dbg
+ function PAT_PO.run(remote, block, cf, color, mat)
+  local co = coroutine.running()
+  PAT_PO.skip[co] = true
+  dbg("RUN block=" .. tostring(block.Name) .. " target=" .. tostring(cf.Position))
+  local ok0, err0 = pcall(function()
+   local functions = getFunctions()
+   local move = functions and functions:FindFirstChild("CommitMove")
+   dbg("CommitMove remote: " .. tostring(move))
+   local ctx = { claimed = {}, sources = {} }
+   for attempt = 1, 2 do
+    local spawnCF = cf + Vector3.new(math.random(100, 500), 100 + (attempt - 1) * 300, math.random(100, 500))
+    local ok, ret = pcall(function() return remote:InvokeServer(block, spawnCF, color, mat) end)
+    dbg("place attempt " .. attempt .. " ok=" .. tostring(ok) .. " ret=" .. typeof(ret) .. ":" .. tostring(ret))
+    if ok then
+     local inst = (typeof(ret) == "Instance" and ret.Parent) and ret or PAT_Clone.claim(block.Name, spawnCF.Position, ctx)
+     dbg("claimed block: " .. tostring(inst))
+     if inst and move then
+      local function atTarget()
+       local okp, pv = pcall(PAT_Clone.refCF, inst, block.Name)
+       return okp and pv and (pv.Position - cf.Position).Magnitude <= 0.2
+      end
+      for i = 1, 3 do
+       local okm, rm = pcall(function() return move:InvokeServer(inst, cf) end)
+       dbg("move " .. i .. " ok=" .. tostring(okm) .. " ret=" .. typeof(rm) .. ":" .. tostring(rm))
+       local t0 = tick()
+       while not atTarget() and tick() - t0 < 0.6 do task.wait(0.03) end
+       dbg("after move " .. i .. ": exists=" .. tostring(inst.Parent ~= nil) .. " atTarget=" .. tostring(atTarget()))
+       if atTarget() then break end
+      end
+     end
+     break
+    end
+    task.wait(0.3)
+   end
+  end)
+  if not ok0 then dbg("ERROR " .. tostring(err0)) end
+  PAT_PO.skip[co] = nil
+ end
+ local genv = (getgenv and getgenv()) or _G
+ if hookmetamethod and getnamecallmethod and not genv.PAT_PO_HOOK then
+  local old
+  local fn = function(self, ...)
+   local c = PAT_PO
+   if c and c.on and getnamecallmethod() == "InvokeServer" and typeof(self) == "Instance" and self.Name == "PlaceBlock"
+    and not c.skip[coroutine.running()] then
+    local isMine = checkcaller and checkcaller()
+    local block, cf, color, mat = ...
+    if not isMine and typeof(block) == "Instance" and typeof(cf) == "CFrame" then
+     local fromPlacement, who = block.Name ~= "MoveToReference", block.Name
+     if c.dbg then c.dbg("hook: PlaceBlock from " .. who .. " bypass=" .. tostring(fromPlacement)) end
+     if fromPlacement and c.run then task.spawn(c.run, self, block, cf, color, mat); return nil end
+    elseif c.dbg then
+     c.dbg("hook: PlaceBlock passed through (mine=" .. tostring(isMine) .. ")")
+    end
+   end
+   return old(self, ...)
+  end
+  old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(fn) or fn)
+  genv.PAT_PO_HOOK = true
+  dbg("hook installed")
+ elseif not (hookmetamethod and getnamecallmethod) then
+  dbg("hookmetamethod unavailable")
+ end
+end); if not okPO then warn("[PAT] place over blocks: " .. tostring(errPO)) end end
+
+do local okL, errL = pcall(function()
+ if PAT_OFF("lightcolor") then return end
+ local UIS, GuiService = Services.UserInput, game:GetService("GuiService")
+ local pg = game:GetService("Players").LocalPlayer:WaitForChild("PlayerGui")
+ local LPR = { on = PAT_LIGHTPICK_ON ~= false, attached = setmetatable({}, { __mode = "k" }), lines = {}, seen = {} }
+ PAT_LIGHTPICK = LPR
+ local function dbg(t)
+  if LPR.seen[t] then return end
+  LPR.seen[t] = true
+  LPR.lines[#LPR.lines + 1] = string.format("[%.1f] %s", os.clock(), t)
+  if #LPR.lines > 120 then table.remove(LPR.lines, 1) end
+  pcall(function() writefile("PiggyLightDebug.txt", table.concat(LPR.lines, "\n")) end)
+ end
+ dbg("module loaded, on=" .. tostring(LPR.on))
+ local function labelKey(d)
+  if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return nil end
+  local t = string.upper((d.Text:gsub("<[^>]+>", ""):gsub("%s+", "")))
+  if t == "R" or t == "G" or t == "B" then return t end
+  return nil
+ end
+ local function findBoxes(root)
+  local boxes = {}
+  for _, d in ipairs(root:GetDescendants()) do
+   local k = labelKey(d)
+   if k then
+    local row, box = d.Parent, nil
+    for _ = 1, 3 do
+     if not row or row == root then break end
+     box = row:FindFirstChildWhichIsA("TextBox", true)
+     if not box then
+      for _, c in ipairs(row:GetDescendants()) do
+       if c ~= d and (c:IsA("TextLabel") or c:IsA("TextButton")) and tonumber(c.Text) then box = c; break end
+      end
+     end
+     if box then break end
+     row = row.Parent
+    end
+    if box then boxes[k] = box end
+   end
+  end
+  if boxes.R and boxes.G and boxes.B then return boxes end
+  return nil
+ end
+ local function hasConfirm(root)
+  for _, d in ipairs(root:GetDescendants()) do
+   if (d:IsA("TextButton") or d:IsA("TextLabel")) and d.Text == "Confirm" then return true end
+  end
+  return false
+ end
+ local function findDialog(label)
+  local a, first = label.Parent, nil
+  for _ = 1, 8 do
+   if not a or not a:IsA("GuiObject") then break end
+   if findBoxes(a) then
+    first = first or a
+    if hasConfirm(a) then return a end
+   end
+   a = a.Parent
+  end
+  return first
+ end
+
+ local gui = Instance.new("ScreenGui"); gui.Name = "PAT_LightPicker"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true
+ gui.DisplayOrder = 1000; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; gui.Parent = pg
+ trackInst(gui)
+ local W, H, GAP = 196, 240, 10
+
+ local function styleOf(dialog, boxes)
+  local st = { panel = toolColors.panel, title = toolColors.cards, row = toolColors.cards, input = toolColors.inner, text = TEXT_COLOR,
+   font = Enum.Font.GothamBold, panelR = 14, smallR = 8 }
+  pcall(function()
+   local node = dialog
+   while node and node:IsA("GuiObject") and node.BackgroundTransparency > 0.9 and node.Parent and node.Parent:IsA("GuiObject") do node = node.Parent end
+   if node and node:IsA("GuiObject") and node.BackgroundTransparency < 0.9 then st.panel = node.BackgroundColor3 end
+   local c = dialog:FindFirstChildWhichIsA("UICorner") or (node and node:FindFirstChildWhichIsA("UICorner"))
+   if c then st.panelR = math.clamp(c.CornerRadius.Offset, 6, 18) end
+   local best, by = nil, math.huge
+   for _, d in ipairs(dialog:GetDescendants()) do
+    if d:IsA("TextLabel") and #d.Text > 4 and not tonumber(d.Text) and d.AbsolutePosition.Y < by and d.Text ~= "Cancel" and d.Text ~= "Confirm" then best, by = d, d.AbsolutePosition.Y end
+   end
+   if best then
+    local bar = best.Parent
+    if bar and bar:IsA("GuiObject") and bar.BackgroundTransparency < 0.9 and bar ~= dialog then st.title = bar.BackgroundColor3
+    elseif best.BackgroundTransparency < 0.9 then st.title = best.BackgroundColor3 end
+    st.text = best.TextColor3
+    st.titleFont = best.FontFace
+   end
+   for _, d in ipairs(dialog:GetDescendants()) do
+    if labelKey(d) == "R" then
+     local row = d.Parent
+     if row and row:IsA("GuiObject") and row.BackgroundTransparency < 0.9 then st.row = row.BackgroundColor3 end
+     st.labelFont = d.FontFace
+     break
+    end
+   end
+   local bx = boxes.R
+   if bx and bx.BackgroundTransparency < 0.9 then st.input = bx.BackgroundColor3 end
+   if bx then st.inputFont = bx.FontFace; st.inputText = bx.TextColor3 end
+  end)
+  return st
+ end
+
+ local function build(dialog, boxes)
+  local sty = styleOf(dialog, boxes)
+  local root = Instance.new("Frame"); root.Name = "Picker"; root.Size = UDim2.fromOffset(W, H); root.AnchorPoint = Vector2.new(0, 0)
+  root.BackgroundTransparency = 1; root.Visible = false; root.Parent = gui
+  local sc = Instance.new("UIScale", root)
+  local pk = Instance.new("Frame", root); pk.Size = UDim2.fromScale(1, 1); pk.BackgroundColor3 = sty.panel; pk.BorderSizePixel = 0; pk.Active = true
+  Instance.new("UICorner", pk).CornerRadius = UDim.new(0, sty.panelR)
+  local function mk(class, parent, z)
+   local o = Instance.new(class, parent); o.ZIndex = (z or 1)
+   if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+   return o
+  end
+  local function round(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r or sty.smallR) end
+  local hsv = { h = 0, s = 0, v = 1 }
+  local dragging, tracked, mode = false, nil, nil
+
+  local bar = mk("Frame", pk); bar.Position = UDim2.fromOffset(8, 8); bar.Size = UDim2.fromOffset(180, 26); bar.BackgroundColor3 = sty.title; round(bar)
+  local title = mk("TextLabel", bar); title.Position = UDim2.fromOffset(10, 0); title.Size = UDim2.new(1, -20, 1, 0); title.BackgroundTransparency = 1
+  title.Text = "Light color"; title.TextSize = 14; title.TextColor3 = sty.text; title.TextXAlignment = Enum.TextXAlignment.Left
+  if sty.titleFont then title.FontFace = sty.titleFont else title.Font = sty.font end
+
+  local svBase = mk("Frame", pk); svBase.Position = UDim2.fromOffset(8, 42); svBase.Size = UDim2.fromOffset(180, 100)
+  svBase:SetAttribute("PAT_NoTheme", true); svBase.ClipsDescendants = true; round(svBase)
+  local white = mk("Frame", svBase, 2); white.Size = UDim2.fromScale(1, 1); white.BackgroundColor3 = Color3.new(1, 1, 1)
+  white:SetAttribute("PAT_NoTheme", true)
+  local g1 = Instance.new("UIGradient", white); g1.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) })
+  local black = mk("Frame", svBase, 3); black.Size = UDim2.fromScale(1, 1); black.BackgroundColor3 = Color3.new(0, 0, 0)
+  black:SetAttribute("PAT_NoTheme", true)
+  local g2 = Instance.new("UIGradient", black); g2.Rotation = 90
+  g2.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) })
+  local svKnob = mk("Frame", svBase, 4); svKnob.Size = UDim2.fromOffset(14, 14); svKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+  svKnob.BackgroundTransparency = 1; svKnob:SetAttribute("PAT_NoTheme", true)
+  Instance.new("UICorner", svKnob).CornerRadius = UDim.new(1, 0)
+  local ks = Instance.new("UIStroke", svKnob); ks.Thickness = 2.5; ks.Color = Color3.new(1, 1, 1); ks:SetAttribute("PAT_NoTheme", true)
+
+  local hueBar = mk("Frame", pk); hueBar.Position = UDim2.fromOffset(8, 152); hueBar.Size = UDim2.fromOffset(180, 14)
+  hueBar.BackgroundColor3 = Color3.new(1, 1, 1); hueBar:SetAttribute("PAT_NoTheme", true); round(hueBar, 7)
+  local gh = Instance.new("UIGradient", hueBar); local ksq = {}
+  for i = 0, 6 do ksq[#ksq + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)) end
+  gh.Color = ColorSequence.new(ksq)
+  local hueKnob = mk("Frame", hueBar, 2); hueKnob.Size = UDim2.fromOffset(8, 20); hueKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+  hueKnob.BackgroundColor3 = Color3.new(1, 1, 1); hueKnob:SetAttribute("PAT_NoTheme", true); round(hueKnob, 4)
+  local hs = Instance.new("UIStroke", hueKnob); hs.Thickness = 2; hs.Color = Color3.new(0, 0, 0); hs:SetAttribute("PAT_NoTheme", true)
+
+  local presets = mk("Frame", pk); presets.Position = UDim2.fromOffset(8, 176); presets.Size = UDim2.fromOffset(180, 12); presets.BackgroundTransparency = 1
+  local preview = mk("Frame", pk); preview.Position = UDim2.fromOffset(8, 196); preview.Size = UDim2.fromOffset(36, 36)
+  preview:SetAttribute("PAT_NoTheme", true); round(preview)
+  local hex = mk("TextBox", pk); hex.Position = UDim2.fromOffset(50, 196); hex.Size = UDim2.fromOffset(138, 36)
+  hex.BackgroundColor3 = sty.input; hex.TextColor3 = sty.inputText or sty.text; hex.TextSize = 17; hex.Font = Enum.Font.Gotham
+  if sty.inputFont then hex.FontFace = sty.inputFont end
+  hex.ClearTextOnFocus = false; hex.PlaceholderText = "#RRGGBB"; round(hex)
+
+  local function currentColor() return Color3.fromHSV(hsv.h, hsv.s, hsv.v) end
+  local function rgb(c) return math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5) end
+  local function refreshUI()
+   local c = currentColor()
+   svBase.BackgroundColor3 = Color3.fromHSV(hsv.h, 1, 1)
+   svKnob.Position = UDim2.fromScale(hsv.s, 1 - hsv.v)
+   hueKnob.Position = UDim2.fromScale(hsv.h, 0.5)
+   preview.BackgroundColor3 = c
+   local r, g, b = rgb(c)
+   hex.Text = string.format("#%02X%02X%02X", r, g, b)
+  end
+  local function writeBoxes(fire)
+   local r, g, b = rgb(currentColor())
+   boxes.R.Text = tostring(r); boxes.G.Text = tostring(g); boxes.B.Text = tostring(b)
+   if fire and firesignal then
+    for _, bx in pairs(boxes) do if bx:IsA("TextBox") then pcall(function() firesignal(bx.FocusLost, true) end) end end
+   end
+  end
+  local function readBoxes()
+   local r, g, b = tonumber(boxes.R.Text), tonumber(boxes.G.Text), tonumber(boxes.B.Text)
+   if r and g and b then return math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255) end
+  end
+  local function setFromRGB(r, g, b)
+   local h, s, v = Color3.fromRGB(r, g, b):ToHSV()
+   if s > 0.001 and v > 0.001 then hsv.h = h end
+   hsv.s, hsv.v = s, v
+  end
+  local function drag(x, y)
+   if mode == "sv" then
+    hsv.s = math.clamp((x - svBase.AbsolutePosition.X) / math.max(svBase.AbsoluteSize.X, 1), 0, 1)
+    hsv.v = 1 - math.clamp((y - svBase.AbsolutePosition.Y) / math.max(svBase.AbsoluteSize.Y, 1), 0, 1)
+   elseif mode == "hue" then
+    hsv.h = math.clamp((x - hueBar.AbsolutePosition.X) / math.max(hueBar.AbsoluteSize.X, 1), 0, 0.999)
+   end
+   refreshUI(); writeBoxes(false)
+  end
+  local function begin(i, m)
+   if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+    dragging, tracked, mode = true, i, m; drag(i.Position.X, i.Position.Y)
+   end
+  end
+  svBase.InputBegan:Connect(function(i) begin(i, "sv") end)
+  hueBar.InputBegan:Connect(function(i) begin(i, "hue") end)
+  UIS.InputChanged:Connect(function(i)
+   if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseMovement) then drag(i.Position.X, i.Position.Y) end
+  end)
+  UIS.InputEnded:Connect(function(i)
+   if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseButton1) then
+    dragging = false; writeBoxes(true)
+   end
+  end)
+  hex.FocusLost:Connect(function()
+   local t = hex.Text:gsub("#", ""):upper()
+   if #t == 6 and not t:find("[^0-9A-F]") then
+    setFromRGB(tonumber(t:sub(1, 2), 16), tonumber(t:sub(3, 4), 16), tonumber(t:sub(5, 6), 16))
+    writeBoxes(true)
+   end
+   refreshUI()
+  end)
+  local presetList = { "FFFFFF", "FFF1C9", "FFD27F", "FF7F50", "FF3B3B", "FF4FD8", "B26BFF", "4F8BFF", "3DDCFF", "4DFF88", "C8FF4D", "FFEE4D" }
+  for i, hx in ipairs(presetList) do
+   local b = mk("TextButton", presets); b.Text = ""; b.AutoButtonColor = true; b.Size = UDim2.fromOffset(12, 12)
+   b.Position = UDim2.fromOffset((i - 1) * 15.27, 0); b.BackgroundColor3 = Color3.fromHex(hx); b:SetAttribute("PAT_NoTheme", true)
+   Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
+   b.MouseButton1Click:Connect(function()
+    local c = Color3.fromHex(hx); local r, g, bl = rgb(c)
+    setFromRGB(r, g, bl); refreshUI(); writeBoxes(true)
+   end)
+  end
+  local r0, g0, b0 = readBoxes()
+  if r0 then setFromRGB(r0, g0, b0) end
+  refreshUI()
+  dbg("picker built for " .. dialog:GetFullName())
+
+  local function shown()
+   local a = dialog
+   while a and a ~= pg do
+    if a:IsA("GuiObject") and not a.Visible then return false end
+    if a:IsA("ScreenGui") and not a.Enabled then return false end
+    a = a.Parent
+   end
+   return dialog:IsDescendantOf(pg)
+  end
+  task.spawn(function()
+   local n = 0
+   while PAT_LIGHTPICK == LPR and root.Parent and dialog.Parent do
+    Services.Run.Heartbeat:Wait()
+    n = n + 1
+    local vis = LPR.on and shown() and dialog.AbsoluteSize.X > 0
+    if root.Visible ~= vis then
+     root.Visible = vis
+     if vis then local r, g, b = readBoxes(); if r then setFromRGB(r, g, b); refreshUI() end end
+    end
+    if vis then
+     local inset = Vector2.new(0, 0)
+     local dg = dialog:FindFirstAncestorWhichIsA("ScreenGui")
+     if dg and not dg.IgnoreGuiInset then inset = GuiService:GetGuiInset() end
+     local p = dialog.AbsolutePosition + inset
+     local s = dialog.AbsoluteSize
+     local scale = math.clamp(s.Y / H, 0.55, 1.6)
+     sc.Scale = scale
+     local screen = gui.AbsoluteSize
+     local top = math.clamp(p.Y, 4, math.max(4, screen.Y - H * scale - 4))
+     if p.X + s.X + GAP + W * scale <= screen.X then
+      root.AnchorPoint = Vector2.new(0, 0); root.Position = UDim2.fromOffset(p.X + s.X + GAP, top)
+     else
+      root.AnchorPoint = Vector2.new(1, 0); root.Position = UDim2.fromOffset(p.X - GAP, top)
+     end
+     if n % 20 == 0 and not dragging and not hex:IsFocused() then
+      local r, g, b = readBoxes()
+      if r then
+       local cr, cg, cb = rgb(currentColor())
+       if math.abs(cr - r) > 1 or math.abs(cg - g) > 1 or math.abs(cb - b) > 1 then setFromRGB(r, g, b); refreshUI() end
+      end
+     end
+    end
+   end
+   LPR.attached[dialog] = nil
+   if root.Parent then root:Destroy() end
+  end)
+ end
+ local function attach(label)
+  if not LPR.on then return end
+  if not label.Parent then return end
+  dbg("label " .. tostring(labelKey(label)) .. " found at " .. label:GetFullName())
+  local dialog = findDialog(label)
+  if not dialog then dbg("no dialog around that label"); return end
+  if LPR.attached[dialog] then return end
+  local boxes = findBoxes(dialog)
+  if not boxes then dbg("dialog found but no R/G/B value controls: " .. dialog:GetFullName()); return end
+  dbg("attaching to " .. dialog:GetFullName() .. " controls=" .. boxes.R.ClassName .. "/" .. boxes.G.ClassName .. "/" .. boxes.B.ClassName)
+  LPR.attached[dialog] = true
+  local okB, eB = pcall(build, dialog, boxes)
+  if not okB then LPR.attached[dialog] = nil; dbg("build error: " .. tostring(eB)); warn("[PAT] light picker: " .. tostring(eB)) end
+ end
+ track(UIS.TextBoxFocused:Connect(function(tb)
+  local a = tb.Parent
+  for _ = 1, 4 do
+   if not a then break end
+   for _, d in ipairs(a:GetChildren()) do
+    if labelKey(d) then pcall(attach, d); return end
+   end
+   a = a.Parent
+  end
+ end))
+ task.spawn(function()
+  while PAT_LIGHTPICK == LPR and MainUI.Parent do
+   if LPR.on then
+    for _, d in ipairs(pg:GetDescendants()) do
+     if labelKey(d) == "R" and not d:IsDescendantOf(gui) then pcall(attach, d) end
+    end
+   end
+   task.wait(0.7)
+  end
+ end)
+ function LPR.setOn(v) LPR.on = v end
+end); if not okL then warn("[PAT] light color picker: " .. tostring(errL)) end end
 
 function createTool(iconId,callback)
  local b=Instance.new("ImageButton",toolBar)
@@ -10233,7 +10645,7 @@ end
 snapInput.FocusLost:Connect(function()
  local val=snapInput.Text:gsub("%s+","")
  if val=="" or not tonumber(val) then snapInput.Text=snapMemory[currentMode] or "0.5"
- else snapMemory[currentMode]=val; PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale}) end
+ else snapMemory[currentMode]=val; PAT_Set.set("snap",{move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale,build=snapMemory.build}) end
 end)
 coordsGui=Instance.new("BillboardGui"); coordsGui.Name="PAT_Coords"; coordsGui.AlwaysOnTop=true; coordsGui.LightInfluence=0; coordsGui.Size=UDim2.fromOffset(210,50); coordsGui.Enabled=false; coordsGui.Parent=lp:WaitForChild("PlayerGui"); trackInst(coordsGui)
 coordsLabel=Instance.new("TextLabel",coordsGui); coordsLabel.Size=UDim2.new(1,0,1,0); coordsLabel.BackgroundColor3=colorCounter; coordsLabel.BackgroundTransparency=0.05; coordsLabel.AutoLocalize=false; coordsGui.AutoLocalize=false; coordsLabel.TextColor3=TEXT_COLOR; coordsLabel.Font=Enum.Font.SourceSansBold; coordsLabel.TextSize=17; Instance.new("UICorner",coordsLabel).CornerRadius=UDim.new(0,10)
@@ -12302,41 +12714,6 @@ local okNB, errNB = pcall(function()
  local UI = {}
  local _selectTarget = selectTarget
  local STEP = 74
-PAT_ICONFIX = PAT_ICONFIX or {}
-function PAT_FixIcon(label, url)
- local id = tonumber(tostring(url):match("%d+"))
- if not id then return end
- local res = PAT_ICONFIX[id]
- if res == nil then
-  PAT_ICONFIX[id] = false
-  local ok, r = pcall(function()
-   local ei = game:GetService("AssetService"):CreateEditableImageAsync(Content.fromAssetId(id))
-   local sz = ei.Size
-   local buf = ei:ReadPixelsBuffer(Vector2.zero, sz)
-   local fixed, n = 0, sz.X * sz.Y
-   for i = 0, n - 1 do
-    local o = i * 4
-    local r, g, b, a = buffer.readu8(buf, o), buffer.readu8(buf, o + 1), buffer.readu8(buf, o + 2), buffer.readu8(buf, o + 3)
-    if a > 0 then
-     buffer.writeu8(buf, o, 255)
-     buffer.writeu8(buf, o + 1, 255)
-     buffer.writeu8(buf, o + 2, 255)
-     fixed = fixed + 1
-    end
-    if i % 200000 == 0 then task.wait() end
-   end
-   ei:WritePixelsBuffer(Vector2.zero, sz, buf)
-   return { img = ei, fixed = fixed }
-  end)
-  if ok and r then
-   PAT_ICONFIX[id] = r
-   res = r
-  else
-   warn("[PAT] icon check unavailable: " .. tostring(r))
-  end
- end
- if res and label and label.Parent then pcall(function() label.ImageContent = Content.fromObject(res.img) end) end
-end
  local ROT_ICON = "rbxassetid://74121272595572"
  local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.new(1, 1, 1)
  local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
@@ -12681,7 +13058,7 @@ end
   NB.checkCandidate()
   if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil or NB.build == true end
   if NB.rot and NB.rot.Parent then
-   local ic = NB.rot:FindFirstChild("PAT_RotateIcon")
+   local ic = NB.rot:FindFirstChild("PAT_RotateIcon", true)
    if ic then ic.ImageColor3 = (NB.tool == "rotate") and IC_ACTIVE or IC_BASE; ic.ImageTransparency = 0 end
   end
   if NB.copyMoved or NB.layoutActive then NB.layout() end
@@ -12822,13 +13199,13 @@ end
    ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5); ic.Size = UDim2.fromScale(1, 1)
    ic.ImageColor3 = Color3.new(1, 1, 1); ic.ImageTransparency = 0; ic.BackgroundTransparency = 1; ic.ZIndex = 2
    for _, c in ipairs(ic:GetChildren()) do if c:IsA("UIGradient") then c:Destroy() end end
-   task.spawn(PAT_FixIcon, ic, ROT_ICON)
   end
   local bg = Instance.new("Frame"); bg.Name = "PAT_RotateBG"; bg.Size = UDim2.fromScale(1, 1); bg.Position = UDim2.new()
   bg.BackgroundColor3 = toolColors.panel; bg.BackgroundTransparency = 0.75; bg.BorderSizePixel = 0; bg.Active = false
   bg.ZIndex = 1
   local cr = b:FindFirstChildWhichIsA("UICorner")
   Instance.new("UICorner", bg).CornerRadius = cr and cr.CornerRadius or UDim.new(0, 10)
+  if ic then ic.Parent = bg end
   bg.Parent = b
   b.Parent = bar
   NB.bar, NB.rot = bar, b
@@ -12847,7 +13224,7 @@ end
  snapInput.FocusLost:Connect(function()
   if PAT_BG.active then
    local v = tonumber(snapInput.Text)
-   if v and v > 0 then snapMemory.build = tostring(v); PAT_BG.apply(v) end
+   if v and v > 0 then snapMemory.build = tostring(v); PAT_BG.apply(v); PAT_Set.set("snap", {move=snapMemory.move,rotate=snapMemory.rotate,scale=snapMemory.scale,build=snapMemory.build}) end
   end
  end)
  if modeEvent then
@@ -13537,8 +13914,9 @@ local okTh, errTh = pcall(function()
   ["Purple"] = { soft = H("C7A6FF"), normal = H("A57DF2"), strong = H("7452B5") },
   ["Orange"] = { soft = H("FFB67E"), normal = H("FF9549"), strong = H("BF6A2E") },
   ["Teal"] = { soft = H("7FDDD4"), normal = H("44C7BA"), strong = H("2E8B83") },
+  ["Christmas"] = { soft = H("E0434B"), normal = H("2FAE5E"), strong = H("17603A") },
  }
- local NAMES = { "Pink (default)", "Blue", "Dark (Curly's game creator)", "Mint green", "Purple", "Orange", "Teal" }
+ local NAMES = { "Pink (default)", "Blue", "Dark (Curly's game creator)", "Mint green", "Purple", "Orange", "Teal", "Christmas" }
  for _, th in pairs(THEMES) do
   if th then th.accent = th.dark and th.soft:Lerp(Color3.new(1, 1, 1), 0.6) or th.normal end
  end
@@ -13582,7 +13960,57 @@ local okTh, errTh = pcall(function()
   if o:IsA("UIStroke") then out[#out + 1] = { "Color", "bg" } end
   return out
  end
+ local function nameHit(n)
+  n = string.lower(n)
+  return n:find("color", 1, true) or n:find("colour", 1, true) or n:find("material", 1, true) or n:find("palette", 1, true) or n:find("swatch", 1, true)
+ end
+ local function origOf(c, prop)
+  local r = TH.rec[c]; local e = r and r[prop]
+  return e and e.orig or c[prop]
+ end
+ TH.pcache = setmetatable({}, { __mode = "k" })
+ local function paletteParent(p, prop)
+  local ent = TH.pcache[p]
+  if ent and ent[prop] ~= nil and os.clock() - ent.t < 0.5 then return ent[prop] end
+  ent = ent or {}
+  local cnt, buckets, nb = 0, {}, 0
+  for _, c in ipairs(p:GetChildren()) do
+   if c:IsA("GuiObject") and (prop ~= "ImageColor3" or c:IsA("ImageLabel") or c:IsA("ImageButton")) then
+    local ok, col = pcall(origOf, c, prop)
+    if ok and typeof(col) == "Color3" then
+     cnt = cnt + 1
+     local h, sat, v = col:ToHSV()
+     if sat > 0.15 and v > 0.2 then
+      local k = math.floor(h * 12)
+      if not buckets[k] then buckets[k] = true; nb = nb + 1 end
+     end
+    end
+   end
+  end
+  ent[prop] = (cnt >= 8 and nb >= 5)
+  ent.t = os.clock()
+  TH.pcache[p] = ent
+  return ent[prop]
+ end
+ function TH.isProtected(o, prop)
+  if o:GetAttribute("PAT_NoTheme") then return true end
+  local p = o.Parent
+  if not p then return false end
+  if p:GetAttribute("PAT_NoTheme") then return true end
+  if prop == "ImageColor3" then
+   local a, d = p, 0
+   while a and d < 6 do
+    if nameHit(a.Name) then return true end
+    a = a.Parent; d = d + 1
+   end
+  end
+  if (prop == "BackgroundColor3" or prop == "ImageColor3") and o:IsA("GuiObject") and paletteParent(p, prop) then return true end
+  local gp = p.Parent
+  if gp and p:IsA("GuiObject") and (prop == "BackgroundColor3" or prop == "Color" or prop == "ImageColor3") and paletteParent(gp, "BackgroundColor3") then return true end
+  return false
+ end
  function TH.applyProp(o, prop, kind, th)
+  if th and TH.isProtected(o, prop) then th = nil end
   local rec = TH.rec[o]
   if not rec then rec = {}; TH.rec[o] = rec end
   local cur = o[prop]
