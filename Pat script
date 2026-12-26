@@ -7248,12 +7248,13 @@ local bsStroke = Instance.new("UIStroke", boxSelectFrame)
 bsStroke.Color = Color3.fromRGB(80, 120, 255); bsStroke.Thickness = 3; bsStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
 boxSelectLabel = Instance.new("TextLabel", MainUI)
 boxSelectLabel.Name = "BoxSelectLabel"
-boxSelectLabel.Size = UDim2.fromOffset(360, 64)
+boxSelectLabel.Size = UDim2.fromOffset(IS_MOBILE and 200 or 180, IS_MOBILE and 34 or 30)
 boxSelectLabel.AnchorPoint = Vector2.new(0.5, 0)
-boxSelectLabel.Position = UDim2.new(0.5, 0, 0, 190)
-boxSelectLabel.TextWrapped = true
+boxSelectLabel.Position = UDim2.new(0.5, 0, 0, IS_MOBILE and 24 or 10)
 boxSelectLabel.BackgroundColor3 = Color3.fromRGB(80, 120, 255)
-boxSelectLabel.BackgroundTransparency = 0.15
+boxSelectLabel.BackgroundTransparency = 1
+boxSelectLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
+boxSelectLabel.TextStrokeTransparency = 0.2
 boxSelectLabel.Text = "box select: drag to select"
 boxSelectLabel.TextColor3 = Color3.new(1, 1, 1)
 boxSelectLabel.Font = Enum.Font.GothamBold
@@ -7384,14 +7385,12 @@ local function boxRayPick(minX, minY, maxX, maxY, picked, seen)
  local params = RaycastParams.new()
  params.FilterType = Enum.RaycastFilterType.Exclude
  params.FilterDescendantsInstances = {lp.Character, proxyPart, rotateProxy, negateProxy, globalMoveProxy}
- local firstHit = "nada"
  for ix = 0, 16 do
   for iy = 0, 16 do
    local ray = cam:ViewportPointToRay(minX + (maxX - minX) * ix / 16, minY + (maxY - minY) * iy / 16)
    local result = workspace:Raycast(ray.Origin, ray.Direction * 1000, params)
    local hit = result and result.Instance
    if hit then
-    if ix == 8 and iy == 8 then firstHit = hit:GetFullName() end
     if PAT_BlockOf(hit) and isSelectableHit(hit) then
      local target = getRealTarget(hit)
      if target and not seen[target] then seen[target] = true; picked[#picked+1] = target end
@@ -7399,7 +7398,6 @@ local function boxRayPick(minX, minY, maxX, maxY, picked, seen)
    end
   end
  end
- return firstHit
 end
 local function finishBoxSelect()
  local minX, minY, maxX, maxY = boxRect()
@@ -7408,7 +7406,7 @@ local function finishBoxSelect()
  boxSelectFrame.Visible = false
  boxSelectActive = false
  if (maxX - minX) < 8 or (maxY - minY) < 8 or not bsCache then
-  boxSelectLabel.Text = "box select: usa dos dedos"
+  boxSelectLabel.Text = "box select: use two fingers"
   bsCache = nil; unlockCamera(); return
  end
  local cache, token = bsCache, PAT_BOX.token
@@ -7418,7 +7416,7 @@ local function finishBoxSelect()
   if not ok then warn("[PAT] box select " .. name .. ": " .. tostring(err)); PAT_BOX.err = name .. ": " .. tostring(err) end
  end
  task.spawn(function()
-  local picked, seen, center = {}, {}, "nada"
+  local picked, seen = {}, {}
   local deadline = tick() + 10
   while not PAT_BOX.ready and token == PAT_BOX.token and tick() < deadline do
    boxSelectLabel.Text = "reading build..."
@@ -7435,7 +7433,7 @@ local function finishBoxSelect()
    end
   end)
   if token ~= PAT_BOX.token then return end
-  if #picked == 0 then step("ray", function() center = boxRayPick(minX, minY, maxX, maxY, picked, seen) end) end
+  if #picked == 0 then step("ray", function() boxRayPick(minX, minY, maxX, maxY, picked, seen) end) end
   bsCache = nil
   PAT_BOX.busy = false
   unlockCamera()
@@ -7453,11 +7451,8 @@ local function finishBoxSelect()
    proxyPart.CFrame = CFrame.new(0, 10000, 0)
    step("panel", updatePanel)
   end
-  local info = "objetos " .. #cache .. " | seleccionados " .. #picked
-  if #picked == 0 then info = info .. " | centro " .. center end
-  if PAT_BOX.err then info = info .. " | error " .. PAT_BOX.err end
-  boxSelectLabel.Text = info
-  warn("[PAT] box select: " .. info)
+  boxSelectLabel.Text = "box select: " .. #picked .. " selected"
+  if PAT_BOX.err then warn("[PAT] box select: " .. PAT_BOX.err) end
  end)
 end
 track(Services.UserInput.InputBegan:Connect(function(input, processed)
