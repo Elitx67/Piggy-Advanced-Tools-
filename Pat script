@@ -9394,31 +9394,44 @@ do local okL, errL = pcall(function()
  dbg("module loaded, on=" .. tostring(LPR.on))
  local function labelKey(d)
   if not (d:IsA("TextLabel") or d:IsA("TextButton")) then return nil end
-  local t = string.upper((d.Text:gsub("<[^>]+>", ""):gsub("%s+", "")))
+  local t = string.upper((d.Text:gsub("<[^>]+>", ""):gsub("[%s:]+", "")))
   if t == "R" or t == "G" or t == "B" then return t end
   return nil
+ end
+ local function controlFor(d, root)
+  local row, box = d.Parent, nil
+  for _ = 1, 3 do
+   if not row or row == root then break end
+   box = row:FindFirstChildWhichIsA("TextBox", true)
+   if not box then
+    for _, c in ipairs(row:GetDescendants()) do
+     if c ~= d and (c:IsA("TextLabel") or c:IsA("TextButton")) and tonumber(c.Text) then box = c; break end
+    end
+   end
+   if box then break end
+   row = row.Parent
+  end
+  return box
  end
  local function findBoxes(root)
   local boxes = {}
   for _, d in ipairs(root:GetDescendants()) do
    local k = labelKey(d)
    if k then
-    local row, box = d.Parent, nil
-    for _ = 1, 3 do
-     if not row or row == root then break end
-     box = row:FindFirstChildWhichIsA("TextBox", true)
-     if not box then
-      for _, c in ipairs(row:GetDescendants()) do
-       if c ~= d and (c:IsA("TextLabel") or c:IsA("TextButton")) and tonumber(c.Text) then box = c; break end
-      end
-     end
-     if box then break end
-     row = row.Parent
-    end
+    local box = controlFor(d, root)
     if box then boxes[k] = box end
    end
   end
   if boxes.R and boxes.G and boxes.B then return boxes end
+  return nil
+ end
+ local function findField(root, name)
+  for _, d in ipairs(root:GetDescendants()) do
+   if d:IsA("TextLabel") or d:IsA("TextButton") then
+    local t = string.lower((d.Text:gsub("<[^>]+>", ""):gsub("[%s:]+", "")))
+    if t == name then return controlFor(d, root) end
+   end
+  end
   return nil
  end
  local function hasConfirm(root)
@@ -9443,7 +9456,7 @@ do local okL, errL = pcall(function()
  local gui = Instance.new("ScreenGui"); gui.Name = "PAT_LightPicker"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true
  gui.DisplayOrder = 1000; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; gui.Parent = pg
  trackInst(gui)
- local W, H, GAP = 196, 240, 10
+ local W, H, GAP = 220, 298, 10
 
  local function styleOf(dialog, boxes)
   local st = { panel = toolColors.panel, title = toolColors.cards, row = toolColors.cards, input = toolColors.inner, text = TEXT_COLOR,
@@ -9480,131 +9493,354 @@ do local okL, errL = pcall(function()
   return st
  end
 
+ local function themeOf(dialog, boxes)
+  local st = styleOf(dialog, boxes)
+  local th = PAT_Theme and PAT_Theme.theme
+  if th then
+   st.panel = th.soft
+   st.title = th.normal
+   st.row = th.soft:Lerp(th.normal, 0.45)
+   st.input = th.normal:Lerp(th.strong, 0.2)
+   st.button = th.normal
+   st.accent = th.strong
+   st.text = th.dark and Color3.fromRGB(232, 236, 244) or TEXT_COLOR
+   st.inputText = st.text
+  else
+   st.button = st.title
+   st.accent = st.input:Lerp(Color3.new(0, 0, 0), 0.25)
+  end
+  st.inputText = st.inputText or st.text
+  return st
+ end
+
  local function build(dialog, boxes)
-  local sty = styleOf(dialog, boxes)
-  local root = Instance.new("Frame"); root.Name = "Picker"; root.Size = UDim2.fromOffset(W, H); root.AnchorPoint = Vector2.new(0, 0)
-  root.BackgroundTransparency = 1; root.Visible = false; root.Parent = gui
-  local sc = Instance.new("UIScale", root)
-  local pk = Instance.new("Frame", root); pk.Size = UDim2.fromScale(1, 1); pk.BackgroundColor3 = sty.panel; pk.BorderSizePixel = 0; pk.Active = true
-  Instance.new("UICorner", pk).CornerRadius = UDim.new(0, sty.panelR)
+  local bri, rng = findField(dialog, "brightness"), findField(dialog, "range")
+  local sty = themeOf(dialog, boxes)
+  local painted, conns = {}, {}
+  local font = sty.labelFont or sty.titleFont
+
   local function mk(class, parent, z)
-   local o = Instance.new(class, parent); o.ZIndex = (z or 1)
-   if o:IsA("GuiObject") then o.BorderSizePixel = 0 end
+   local o = Instance.new(class)
+   o:SetAttribute("PAT_NoTheme", true)
+   if o:IsA("GuiObject") then o.BorderSizePixel = 0; o.ZIndex = z or 1 end
+   o.Parent = parent
    return o
   end
-  local function round(o, r) Instance.new("UICorner", o).CornerRadius = UDim.new(0, r or sty.smallR) end
+  local function paint(o, prop, role)
+   painted[#painted + 1] = { o, prop, role }
+   o[prop] = sty[role]
+  end
+  local function round(o, r)
+   local c = mk("UICorner", o)
+   c.CornerRadius = UDim.new(0, r or sty.smallR)
+  end
+  local function frame(parent, x, y, w, h, role, r, z)
+   local f = mk("Frame", parent, z)
+   f.Position = UDim2.fromOffset(x, y); f.Size = UDim2.fromOffset(w, h)
+   if role then paint(f, "BackgroundColor3", role); round(f, r) else f.BackgroundTransparency = 1 end
+   return f
+  end
+  local function write(o, size, role)
+   o.TextSize = size
+   if font then o.FontFace = font else o.Font = sty.font end
+   paint(o, "TextColor3", role or "text")
+  end
+  local function text(parent, str, x, y, w, h, size, left)
+   local t = mk("TextLabel", parent, 2)
+   t.BackgroundTransparency = 1; t.Position = UDim2.fromOffset(x, y); t.Size = UDim2.fromOffset(w, h)
+   t.Text = str; write(t, size)
+   if left then t.TextXAlignment = Enum.TextXAlignment.Left end
+   return t
+  end
+  local function button(parent, str, x, y, w, h, role, size, onClick)
+   local b = mk("TextButton", parent, 2)
+   b.Position = UDim2.fromOffset(x, y); b.Size = UDim2.fromOffset(w, h); b.AutoButtonColor = true
+   b.Text = str; write(b, size or 13); paint(b, "BackgroundColor3", role or "button"); round(b)
+   b.MouseButton1Click:Connect(onClick)
+   return b
+  end
+  local function input(parent, x, y, w, h, size)
+   local t = mk("TextBox", parent, 3)
+   t.Position = UDim2.fromOffset(x, y); t.Size = UDim2.fromOffset(w, h); t.ClearTextOnFocus = false
+   t.Text = ""; write(t, size, "inputText"); paint(t, "BackgroundColor3", "input"); round(t)
+   return t
+  end
+
+  local function window(name, titleText)
+   local root = mk("Frame", gui)
+   root.Name = name; root.Size = UDim2.fromOffset(W, H); root.BackgroundTransparency = 1; root.Visible = false
+   local sc = mk("UIScale", root)
+   local body = frame(root, 0, 0, W, H, "panel", sty.panelR)
+   body.Active = true
+   local bar = frame(body, 8, 8, W - 16, 30, "title")
+   text(bar, titleText, 10, 0, W - 60, 30, 15, true)
+   return root, sc, body, bar
+  end
+
+  local colorRoot, colorScale, pk, colorBar = window("Picker", "Light color")
+  local lightRoot, lightScale, lt
+  if bri and rng then lightRoot, lightScale, lt = window("Settings", "Light settings") end
+
   local hsv = { h = 0, s = 0, v = 1 }
+  local light = { bri = 1, rng = 15 }
+  local limits = { bri = { max = 10, step = 0.1 }, rng = { max = 60, step = 1 } }
   local dragging, tracked, mode = false, nil, nil
+  local sliders = {}
+  local preview = nil
 
-  local bar = mk("Frame", pk); bar.Position = UDim2.fromOffset(8, 8); bar.Size = UDim2.fromOffset(180, 26); bar.BackgroundColor3 = sty.title; round(bar)
-  local title = mk("TextLabel", bar); title.Position = UDim2.fromOffset(10, 0); title.Size = UDim2.new(1, -20, 1, 0); title.BackgroundTransparency = 1
-  title.Text = "Light color"; title.TextSize = 14; title.TextColor3 = sty.text; title.TextXAlignment = Enum.TextXAlignment.Left
-  if sty.titleFont then title.FontFace = sty.titleFont else title.Font = sty.font end
+  local dot = frame(colorBar, W - 42, 6, 18, 18)
+  dot.BackgroundTransparency = 0
+  local dotCorner = mk("UICorner", dot); dotCorner.CornerRadius = UDim.new(1, 0)
 
-  local svBase = mk("Frame", pk); svBase.Position = UDim2.fromOffset(8, 42); svBase.Size = UDim2.fromOffset(180, 100)
-  svBase:SetAttribute("PAT_NoTheme", true); svBase.ClipsDescendants = true; round(svBase)
-  local white = mk("Frame", svBase, 2); white.Size = UDim2.fromScale(1, 1); white.BackgroundColor3 = Color3.new(1, 1, 1)
-  white:SetAttribute("PAT_NoTheme", true)
-  local g1 = Instance.new("UIGradient", white); g1.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) })
-  local black = mk("Frame", svBase, 3); black.Size = UDim2.fromScale(1, 1); black.BackgroundColor3 = Color3.new(0, 0, 0)
-  black:SetAttribute("PAT_NoTheme", true)
-  local g2 = Instance.new("UIGradient", black); g2.Rotation = 90
+  local svBase = frame(pk, 8, 44, 204, 112)
+  svBase.BackgroundTransparency = 0; svBase.ClipsDescendants = true; round(svBase)
+  local white = mk("Frame", svBase, 2); white.Size = UDim2.fromScale(1, 1); white.BackgroundColor3 = Color3.new(1, 1, 1); round(white)
+  local g1 = mk("UIGradient", white); g1.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) })
+  local black = mk("Frame", svBase, 3); black.Size = UDim2.fromScale(1, 1); black.BackgroundColor3 = Color3.new(0, 0, 0); round(black)
+  local g2 = mk("UIGradient", black); g2.Rotation = 90
   g2.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) })
-  local svKnob = mk("Frame", svBase, 4); svKnob.Size = UDim2.fromOffset(14, 14); svKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-  svKnob.BackgroundTransparency = 1; svKnob:SetAttribute("PAT_NoTheme", true)
-  Instance.new("UICorner", svKnob).CornerRadius = UDim.new(1, 0)
-  local ks = Instance.new("UIStroke", svKnob); ks.Thickness = 2.5; ks.Color = Color3.new(1, 1, 1); ks:SetAttribute("PAT_NoTheme", true)
+  local svKnob = mk("Frame", svBase, 4); svKnob.Size = UDim2.fromOffset(16, 16); svKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+  svKnob.BackgroundTransparency = 1
+  local svc = mk("UICorner", svKnob); svc.CornerRadius = UDim.new(1, 0)
+  local ks = mk("UIStroke", svKnob); ks.Thickness = 2.5; ks.Color = Color3.new(1, 1, 1)
 
-  local hueBar = mk("Frame", pk); hueBar.Position = UDim2.fromOffset(8, 152); hueBar.Size = UDim2.fromOffset(180, 14)
-  hueBar.BackgroundColor3 = Color3.new(1, 1, 1); hueBar:SetAttribute("PAT_NoTheme", true); round(hueBar, 7)
-  local gh = Instance.new("UIGradient", hueBar); local ksq = {}
+  local hueBar = frame(pk, 8, 164, 204, 16)
+  hueBar.BackgroundTransparency = 0; hueBar.BackgroundColor3 = Color3.new(1, 1, 1); round(hueBar, 8)
+  local gh = mk("UIGradient", hueBar); local ksq = {}
   for i = 0, 6 do ksq[#ksq + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)) end
   gh.Color = ColorSequence.new(ksq)
-  local hueKnob = mk("Frame", hueBar, 2); hueKnob.Size = UDim2.fromOffset(8, 20); hueKnob.AnchorPoint = Vector2.new(0.5, 0.5)
-  hueKnob.BackgroundColor3 = Color3.new(1, 1, 1); hueKnob:SetAttribute("PAT_NoTheme", true); round(hueKnob, 4)
-  local hs = Instance.new("UIStroke", hueKnob); hs.Thickness = 2; hs.Color = Color3.new(0, 0, 0); hs:SetAttribute("PAT_NoTheme", true)
+  local hueKnob = mk("Frame", hueBar, 2); hueKnob.Size = UDim2.fromOffset(9, 22); hueKnob.AnchorPoint = Vector2.new(0.5, 0.5)
+  hueKnob.BackgroundColor3 = Color3.new(1, 1, 1); round(hueKnob, 4)
+  local hs = mk("UIStroke", hueKnob); hs.Thickness = 2; hs.Color = Color3.new(0, 0, 0)
 
-  local presets = mk("Frame", pk); presets.Position = UDim2.fromOffset(8, 176); presets.Size = UDim2.fromOffset(180, 12); presets.BackgroundTransparency = 1
-  local preview = mk("Frame", pk); preview.Position = UDim2.fromOffset(8, 196); preview.Size = UDim2.fromOffset(36, 36)
-  preview:SetAttribute("PAT_NoTheme", true); round(preview)
-  local hex = mk("TextBox", pk); hex.Position = UDim2.fromOffset(50, 196); hex.Size = UDim2.fromOffset(138, 36)
-  hex.BackgroundColor3 = sty.input; hex.TextColor3 = sty.inputText or sty.text; hex.TextSize = 17; hex.Font = Enum.Font.Gotham
-  if sty.inputFont then hex.FontFace = sty.inputFont end
-  hex.ClearTextOnFocus = false; hex.PlaceholderText = "#RRGGBB"; round(hex)
+  local swatchCard = frame(pk, 8, 187, 204, 50, "row")
 
   local function currentColor() return Color3.fromHSV(hsv.h, hsv.s, hsv.v) end
   local function rgb(c) return math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5) end
-  local function refreshUI()
-   local c = currentColor()
-   svBase.BackgroundColor3 = Color3.fromHSV(hsv.h, 1, 1)
-   svKnob.Position = UDim2.fromScale(hsv.s, 1 - hsv.v)
-   hueKnob.Position = UDim2.fromScale(hsv.h, 0.5)
-   preview.BackgroundColor3 = c
-   local r, g, b = rgb(c)
-   hex.Text = string.format("#%02X%02X%02X", r, g, b)
-  end
-  local function writeBoxes(fire)
-   local r, g, b = rgb(currentColor())
-   boxes.R.Text = tostring(r); boxes.G.Text = tostring(g); boxes.B.Text = tostring(b)
-   if fire and firesignal then
-    for _, bx in pairs(boxes) do if bx:IsA("TextBox") then pcall(function() firesignal(bx.FocusLost, true) end) end end
-   end
-  end
-  local function readBoxes()
-   local r, g, b = tonumber(boxes.R.Text), tonumber(boxes.G.Text), tonumber(boxes.B.Text)
-   if r and g and b then return math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255) end
+  local function toHex(c) return string.format("%02X%02X%02X", rgb(c)) end
+  local function fmt(key, v)
+   if key == "bri" then return (string.format("%.1f", v):gsub("%.0$", "")) end
+   return tostring(math.floor(v + 0.5))
   end
   local function setFromRGB(r, g, b)
    local h, s, v = Color3.fromRGB(r, g, b):ToHSV()
    if s > 0.001 and v > 0.001 then hsv.h = h end
    hsv.s, hsv.v = s, v
   end
+  local function readBoxes()
+   local r, g, b = tonumber(boxes.R.Text), tonumber(boxes.G.Text), tonumber(boxes.B.Text)
+   if r and g and b then return math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255) end
+  end
+
+  local hex = input(pk, 74, 268, 138, 24, 15)
+  hex.PlaceholderText = "#RRGGBB"
+  local newChip = frame(pk, 40, 268, 28, 24)
+  newChip.BackgroundTransparency = 0; round(newChip)
+  local original = Color3.fromRGB(255, 255, 255)
+
+  local function refreshUI()
+   local c = currentColor()
+   svBase.BackgroundColor3 = Color3.fromHSV(hsv.h, 1, 1)
+   svKnob.Position = UDim2.fromScale(hsv.s, 1 - hsv.v)
+   hueKnob.Position = UDim2.fromScale(hsv.h, 0.5)
+   newChip.BackgroundColor3 = c
+   dot.BackgroundColor3 = c
+   hex.Text = "#" .. toHex(c)
+   for key, sl in pairs(sliders) do
+    local f = math.clamp(light[key] / limits[key].max, 0, 1)
+    sl.fill.Size = UDim2.fromScale(f, 1)
+    sl.knob.Position = UDim2.fromScale(f, 0.5)
+    if not sl.value:IsFocused() then sl.value.Text = fmt(key, light[key]) end
+   end
+   if preview then preview() end
+  end
+  local function push(box, value, fire)
+   box.Text = value
+   if fire and firesignal and box:IsA("TextBox") then pcall(function() firesignal(box.FocusLost, true) end) end
+  end
+  local function writeBoxes(fire)
+   local r, g, b = rgb(currentColor())
+   push(boxes.R, tostring(r), fire); push(boxes.G, tostring(g), fire); push(boxes.B, tostring(b), fire)
+  end
+  local function writeLight(key, fire)
+   local box = key == "bri" and bri or rng
+   if box then push(box, fmt(key, light[key]), fire) end
+  end
+  local function setColor(c)
+   setFromRGB(rgb(c)); refreshUI(); writeBoxes(true)
+  end
+  local function setLight(key, v, fire)
+   local step = limits[key].step
+   light[key] = math.max(0, math.floor(v / step + 0.5) * step)
+   refreshUI(); writeLight(key, fire)
+  end
+  local function applySet(set)
+   setFromRGB(rgb(Color3.fromHex(set.c))); light.bri, light.rng = set.b, set.r
+   refreshUI(); writeBoxes(true); writeLight("bri", true); writeLight("rng", true)
+  end
+
+
+  local presetList = { "FFFFFF", "FFF1C9", "FFD27F", "FF7F50", "FF3B3B", "FF4FD8", "B26BFF", "4F8BFF", "3DDCFF", "4DFF88", "C8FF4D", "FFEE4D" }
+  for i, hx in ipairs(presetList) do
+   local col, line = (i - 1) % 6, math.floor((i - 1) / 6)
+   local b = mk("TextButton", swatchCard, 2); b.Text = ""; b.AutoButtonColor = true
+   b.Size = UDim2.fromOffset(29, 19); b.Position = UDim2.fromOffset(5 + col * 33, 4 + line * 23)
+   b.BackgroundColor3 = Color3.fromHex(hx); round(b, 6)
+   b.MouseButton1Click:Connect(function() setColor(Color3.fromHex(hx)) end)
+  end
+
+  local function tool(label, i, fn)
+   button(pk, label, 8 + (i - 1) * 52, 241, 48, 22, "button", 12, function() setColor(fn(currentColor())) end)
+  end
+  local white3, black3 = Color3.new(1, 1, 1), Color3.new(0, 0, 0)
+  tool("Darker", 1, function(c) return c:Lerp(black3, 0.15) end)
+  tool("Lighter", 2, function(c) return c:Lerp(white3, 0.15) end)
+  tool("Invert", 3, function(c) return Color3.new(1 - c.R, 1 - c.G, 1 - c.B) end)
+  tool("Random", 4, function() return Color3.fromHSV(math.random(), 0.4 + math.random() * 0.6, 1) end)
+
+  local oldChip = button(pk, "", 8, 268, 28, 24, "button", 12, function() setColor(original) end)
+  painted[#painted] = nil; painted[#painted] = nil
+  local newText = mk("TextLabel", newChip, 2); newText.BackgroundTransparency = 1; newText.Size = UDim2.fromScale(1, 1)
+  newText.Text = "New"
+  for _, t in ipairs({ oldChip, newText }) do
+   t.Text = t == oldChip and "Old" or "New"; t.TextSize = 10; t.Font = Enum.Font.GothamBold
+   t.TextColor3 = Color3.new(1, 1, 1); t.TextStrokeColor3 = Color3.new(0, 0, 0); t.TextStrokeTransparency = 0
+  end
+
+  if lt then
+   local function slider(key, label, y)
+    local card = frame(lt, 8, y, 204, 58, "row")
+    text(card, label, 10, 4, 100, 22, 14, true)
+    local value = input(card, 134, 4, 62, 22, 14)
+    local track_ = frame(card, 40, 37, 124, 10, "input", 5)
+    local fill = frame(track_, 0, 0, 0, 10, "accent", 5, 2)
+    local knob = frame(track_, 0, 0, 16, 16, nil, nil, 3)
+    knob.BackgroundTransparency = 0; knob.BackgroundColor3 = Color3.new(1, 1, 1); knob.AnchorPoint = Vector2.new(0.5, 0.5)
+    local kc = mk("UICorner", knob); kc.CornerRadius = UDim.new(1, 0)
+    local hit = frame(card, 34, 28, 136, 28, nil, nil, 4)
+    hit.Active = true
+    button(card, "-", 8, 31, 22, 22, "button", 16, function() setLight(key, light[key] - limits[key].step, true) end)
+    button(card, "+", 174, 31, 22, 22, "button", 16, function() setLight(key, light[key] + limits[key].step, true) end)
+    sliders[key] = { track = track_, fill = fill, knob = knob, value = value, hit = hit }
+    value.FocusLost:Connect(function()
+     local v = tonumber((value.Text:gsub(",", ".")))
+     if v then light[key] = math.max(0, v); writeLight(key, true) end
+     refreshUI()
+    end)
+   end
+   slider("bri", "Brightness", 44)
+   slider("rng", "Range", 106)
+
+   local looks = {
+    { n = "Candle", c = "FFB35C", b = 1, r = 10 },
+    { n = "Lamp", c = "FFE2B0", b = 1.5, r = 18 },
+    { n = "Daylight", c = "FFFFFF", b = 2, r = 30 },
+    { n = "Moon", c = "9DB8FF", b = 0.6, r = 25 },
+    { n = "Alarm", c = "FF2B2B", b = 4, r = 20 },
+    { n = "Neon", c = "B84DFF", b = 3, r = 14 },
+   }
+   for i, lk in ipairs(looks) do
+    local col, line = (i - 1) % 3, math.floor((i - 1) / 3)
+    local b = button(lt, lk.n, 8 + col * 69, 168 + line * 30, 66, 26, "row", 12, function() applySet(lk) end)
+    local mark = frame(b, 8, 21, 50, 3, nil, nil, 3)
+    mark.BackgroundTransparency = 0; mark.BackgroundColor3 = Color3.fromHex(lk.c)
+   end
+
+   local night = true
+   local scene = frame(lt, 8, 232, 204, 58)
+   scene.BackgroundTransparency = 0; scene.ClipsDescendants = true; round(scene)
+   local glows = {}
+   for i = 1, 4 do
+    local g = mk("Frame", scene, 1 + i); g.AnchorPoint = Vector2.new(0.5, 0.5); g.Position = UDim2.fromScale(0.5, 0.5)
+    local gc = mk("UICorner", g); gc.CornerRadius = UDim.new(1, 0)
+    glows[i] = g
+   end
+   local bulb = mk("Frame", scene, 6); bulb.AnchorPoint = Vector2.new(0.5, 0.5); bulb.Position = UDim2.fromScale(0.5, 0.5)
+   bulb.Size = UDim2.fromOffset(10, 10); bulb.BackgroundColor3 = Color3.new(1, 1, 1)
+   local bc = mk("UICorner", bulb); bc.CornerRadius = UDim.new(1, 0)
+   local ring = mk("UIStroke", bulb); ring.Thickness = 3
+   local modeBtn
+   preview = function()
+    local c = currentColor()
+    scene.BackgroundColor3 = night and Color3.fromRGB(14, 16, 28) or Color3.fromRGB(196, 214, 230)
+    local reach = 20 + 190 * math.clamp(light.rng / limits.rng.max, 0, 1)
+    local power = math.clamp(light.bri / limits.bri.max, 0, 1)
+    for i, g in ipairs(glows) do
+     local size = math.floor(reach * ({ 1, 0.72, 0.48, 0.26 })[i])
+     g.Size = UDim2.fromOffset(size, size); g.BackgroundColor3 = c
+     g.BackgroundTransparency = light.bri <= 0 and 1 or 1 - (0.1 + 0.3 * power) * (night and 1 or 0.6)
+    end
+    ring.Color = c
+    modeBtn.Text = night and "Night" or "Day"
+   end
+   modeBtn = button(scene, "Night", 156, 4, 44, 18, "button", 11, function() night = not night; preview() end)
+   modeBtn.ZIndex = 7
+  end
+
   local function drag(x, y)
+   local function frac(o, p, axis) return math.clamp((p - o.AbsolutePosition[axis]) / math.max(o.AbsoluteSize[axis], 1), 0, 1) end
    if mode == "sv" then
-    hsv.s = math.clamp((x - svBase.AbsolutePosition.X) / math.max(svBase.AbsoluteSize.X, 1), 0, 1)
-    hsv.v = 1 - math.clamp((y - svBase.AbsolutePosition.Y) / math.max(svBase.AbsoluteSize.Y, 1), 0, 1)
+    hsv.s = frac(svBase, x, "X"); hsv.v = 1 - frac(svBase, y, "Y")
+    refreshUI(); writeBoxes(false)
    elseif mode == "hue" then
-    hsv.h = math.clamp((x - hueBar.AbsolutePosition.X) / math.max(hueBar.AbsoluteSize.X, 1), 0, 0.999)
-   end
-   refreshUI(); writeBoxes(false)
-  end
-  local function begin(i, m)
-   if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
-    dragging, tracked, mode = true, i, m; drag(i.Position.X, i.Position.Y)
+    hsv.h = math.min(frac(hueBar, x, "X"), 0.999)
+    refreshUI(); writeBoxes(false)
+   elseif sliders[mode] then
+    setLight(mode, frac(sliders[mode].track, x, "X") * limits[mode].max, false)
    end
   end
-  svBase.InputBegan:Connect(function(i) begin(i, "sv") end)
-  hueBar.InputBegan:Connect(function(i) begin(i, "hue") end)
-  UIS.InputChanged:Connect(function(i)
-   if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseMovement) then drag(i.Position.X, i.Position.Y) end
+  local function begin(obj, m)
+   obj.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+     dragging, tracked, mode = true, i, m; drag(i.Position.X, i.Position.Y)
+    end
+   end)
+  end
+  begin(svBase, "sv"); begin(hueBar, "hue")
+  for key, sl in pairs(sliders) do begin(sl.hit, key) end
+  conns[#conns + 1] = UIS.InputChanged:Connect(function(i)
+   if dragging and (i == tracked or (tracked.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement)) then
+    drag(i.Position.X, i.Position.Y)
+   end
   end)
-  UIS.InputEnded:Connect(function(i)
+  conns[#conns + 1] = UIS.InputEnded:Connect(function(i)
    if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseButton1) then
-    dragging = false; writeBoxes(true)
+    dragging = false
+    if sliders[mode] then writeLight(mode, true) else writeBoxes(true) end
    end
   end)
   hex.FocusLost:Connect(function()
    local t = hex.Text:gsub("#", ""):upper()
    if #t == 6 and not t:find("[^0-9A-F]") then
-    setFromRGB(tonumber(t:sub(1, 2), 16), tonumber(t:sub(3, 4), 16), tonumber(t:sub(5, 6), 16))
-    writeBoxes(true)
+    setColor(Color3.fromHex(t))
    end
    refreshUI()
   end)
-  local presetList = { "FFFFFF", "FFF1C9", "FFD27F", "FF7F50", "FF3B3B", "FF4FD8", "B26BFF", "4F8BFF", "3DDCFF", "4DFF88", "C8FF4D", "FFEE4D" }
-  for i, hx in ipairs(presetList) do
-   local b = mk("TextButton", presets); b.Text = ""; b.AutoButtonColor = true; b.Size = UDim2.fromOffset(12, 12)
-   b.Position = UDim2.fromOffset((i - 1) * 15.27, 0); b.BackgroundColor3 = Color3.fromHex(hx); b:SetAttribute("PAT_NoTheme", true)
-   Instance.new("UICorner", b).CornerRadius = UDim.new(1, 0)
-   b.MouseButton1Click:Connect(function()
-    local c = Color3.fromHex(hx); local r, g, bl = rgb(c)
-    setFromRGB(r, g, bl); refreshUI(); writeBoxes(true)
-   end)
+
+  local function syncFromDialog(force)
+   local changed = false
+   local r, g, b = readBoxes()
+   if r then
+    local cr, cg, cb = rgb(currentColor())
+    if force or math.abs(cr - r) > 1 or math.abs(cg - g) > 1 or math.abs(cb - b) > 1 then setFromRGB(r, g, b); changed = true end
+   end
+   local vb, vr = bri and tonumber(bri.Text), rng and tonumber(rng.Text)
+   if vb and vb ~= light.bri then light.bri = vb; changed = true end
+   if vr and vr ~= light.rng then light.rng = vr; changed = true end
+   if changed or force then refreshUI() end
   end
-  local r0, g0, b0 = readBoxes()
-  if r0 then setFromRGB(r0, g0, b0) end
-  refreshUI()
-  dbg("picker built for " .. dialog:GetFullName())
+  local function remember()
+   original = currentColor(); oldChip.BackgroundColor3 = original
+  end
+  syncFromDialog(true); remember()
+  dbg("picker built for " .. dialog:GetFullName() .. " settings=" .. tostring(lt ~= nil))
+
+  local function repaint()
+   sty = themeOf(dialog, boxes)
+   for _, p in ipairs(painted) do
+    if p[1][p[2]] ~= sty[p[3]] then p[1][p[2]] = sty[p[3]] end
+   end
+  end
 
   local function shown()
    local a = dialog
@@ -9615,42 +9851,41 @@ do local okL, errL = pcall(function()
    end
    return dialog:IsDescendantOf(pg)
   end
+  local function place(root, sc, leftSide)
+   local p = dialog.AbsolutePosition - gui.AbsolutePosition
+   local s = dialog.AbsoluteSize
+   local screen = gui.AbsoluteSize
+   local room = leftSide and (p.X - GAP - 4) or (screen.X - p.X - s.X - GAP - 4)
+   local wanted = math.clamp(s.Y / H * 1.25, 0.9, 1.6)
+   local scale = math.max(0.55, math.min(wanted, room / W, (screen.Y - 8) / H))
+   sc.Scale = scale
+   local x = leftSide and (p.X - GAP - W * scale) or (p.X + s.X + GAP)
+   x = math.clamp(x, 4, math.max(4, screen.X - W * scale - 4))
+   local y = math.clamp(p.Y + s.Y / 2 - H * scale / 2, 4, math.max(4, screen.Y - H * scale - 4))
+   root.Position = UDim2.fromOffset(x, y)
+  end
   task.spawn(function()
    local n = 0
-   while PAT_LIGHTPICK == LPR and root.Parent and dialog.Parent do
+   while PAT_LIGHTPICK == LPR and colorRoot.Parent and dialog.Parent do
     Services.Run.Heartbeat:Wait()
     n = n + 1
     local vis = LPR.on and shown() and dialog.AbsoluteSize.X > 0
-    if root.Visible ~= vis then
-     root.Visible = vis
-     if vis then local r, g, b = readBoxes(); if r then setFromRGB(r, g, b); refreshUI() end end
+    if colorRoot.Visible ~= vis then
+     colorRoot.Visible = vis
+     if lightRoot then lightRoot.Visible = vis end
+     if vis then syncFromDialog(true); remember(); repaint() else dragging = false end
     end
     if vis then
-     local inset = Vector2.new(0, 0)
-     local dg = dialog:FindFirstAncestorWhichIsA("ScreenGui")
-     if dg and not dg.IgnoreGuiInset then inset = GuiService:GetGuiInset() end
-     local p = dialog.AbsolutePosition + inset
-     local s = dialog.AbsoluteSize
-     local scale = math.clamp(s.Y / H, 0.55, 1.6)
-     sc.Scale = scale
-     local screen = gui.AbsoluteSize
-     local top = math.clamp(p.Y, 4, math.max(4, screen.Y - H * scale - 4))
-     if p.X + s.X + GAP + W * scale <= screen.X then
-      root.AnchorPoint = Vector2.new(0, 0); root.Position = UDim2.fromOffset(p.X + s.X + GAP, top)
-     else
-      root.AnchorPoint = Vector2.new(1, 0); root.Position = UDim2.fromOffset(p.X - GAP, top)
-     end
-     if n % 20 == 0 and not dragging and not hex:IsFocused() then
-      local r, g, b = readBoxes()
-      if r then
-       local cr, cg, cb = rgb(currentColor())
-       if math.abs(cr - r) > 1 or math.abs(cg - g) > 1 or math.abs(cb - b) > 1 then setFromRGB(r, g, b); refreshUI() end
-      end
-     end
+     place(colorRoot, colorScale, false)
+     if lightRoot then place(lightRoot, lightScale, true) end
+     if n % 20 == 0 and not dragging and not hex:IsFocused() then syncFromDialog(false) end
+     if n % 45 == 0 then repaint() end
     end
    end
+   for _, c in ipairs(conns) do c:Disconnect() end
    LPR.attached[dialog] = nil
-   if root.Parent then root:Destroy() end
+   if colorRoot.Parent then colorRoot:Destroy() end
+   if lightRoot and lightRoot.Parent then lightRoot:Destroy() end
   end)
  end
  local function attach(label)
@@ -14094,17 +14329,332 @@ local okTh, errTh = pcall(function()
    end
   end)
  end
- createChoice("ui theme", NAMES, "Pink (default)", function(v)
-  TH.name = v; TH.theme = THEMES[v] or nil
-  if TH.theme then
-   pcall(function() showToast("Some script icons / images come with their own background color and won't change completely", colorInfo) end)
+ local UIS = Services.UserInput
+ local KEY, GAMEKEY = "c:ui theme", "t:match the game's build UI and menus to the theme"
+ local DEFAULT = "Pink (default)"
+ local PINK = { soft = H("FFA3A3"), normal = H("F88A8B"), strong = H("B85A5E") }
+ local function hexOf(c)
+  return string.format("%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+ end
+ local function makeTheme(d)
+  local th = { soft = H(d.soft), normal = H(d.normal), strong = H(d.strong), dark = d.dark or nil }
+  th.accent = th.dark and th.soft:Lerp(Color3.new(1, 1, 1), 0.6) or th.normal
+  return th
+ end
+ local customs = type(PAT_Set.data.customThemes) == "table" and PAT_Set.data.customThemes or {}
+ local function loadCustoms()
+  for i = #customs, 1, -1 do
+   local d = customs[i]
+   local ok, th = pcall(makeTheme, d)
+   if ok and type(d.name) == "string" then THEMES[d.name] = th else table.remove(customs, i) end
   end
+ end
+ loadCustoms()
+
+ local function setTheme(name)
+  if THEMES[name] == nil then name = DEFAULT end
+  TH.name = name; TH.theme = THEMES[name] or nil
+  PAT_Set.set(KEY, name)
   TH.refreshAll()
- end)
- createToggle("match the game's build UI and menus to the theme", false, function(v)
-  TH.game = v
-  TH.refreshAll()
- end)
+ end
+ do
+  local saved = PAT_Set.data[KEY]
+  if type(saved) == "string" and THEMES[saved] ~= nil then TH.name = saved; TH.theme = THEMES[saved] or nil end
+  TH.game = PAT_Set.data[GAMEKEY] == true
+ end
+
+ local gui, scaler, rootFrame
+ local painted, render = {}, nil
+
+ local function chrome()
+  local th = TH.theme or PINK
+  local mix = th.soft:Lerp(th.normal, 0.45)
+  return {
+   panel = th.soft, title = th.normal, row = mix, input = th.normal:Lerp(th.strong, 0.2), button = th.normal, accent = th.strong,
+   text = th.dark and Color3.fromRGB(232, 236, 244) or TEXT_COLOR,
+  }
+ end
+ local function mk(class, parent, z)
+  local o = Instance.new(class)
+  o:SetAttribute("PAT_NoTheme", true)
+  if o:IsA("GuiObject") then o.BorderSizePixel = 0; o.ZIndex = z or 1 end
+  o.Parent = parent
+  return o
+ end
+ local function paint(o, prop, role)
+  painted[#painted + 1] = { o, prop, role }
+  o[prop] = chrome()[role]
+ end
+ local function round(o, r) local c = mk("UICorner", o); c.CornerRadius = UDim.new(0, r or 8); return c end
+ local function box(parent, x, y, w, h, role, r, z)
+  local f = mk("Frame", parent, z)
+  f.Position = UDim2.fromOffset(x, y); f.Size = UDim2.fromOffset(w, h)
+  if role then paint(f, "BackgroundColor3", role) end
+  round(f, r)
+  return f
+ end
+ local function words(o, str, size)
+  o.Text = str; o.TextSize = size; o.Font = Enum.Font.GothamBold
+  paint(o, "TextColor3", "text")
+ end
+ local function label(parent, str, x, y, w, h, size, z)
+  local t = mk("TextLabel", parent, z or 2)
+  t.BackgroundTransparency = 1; t.Position = UDim2.fromOffset(x, y); t.Size = UDim2.fromOffset(w, h)
+  words(t, str, size)
+  return t
+ end
+ local function button(parent, str, x, y, w, h, size, onClick, role)
+  local b = mk("TextButton", parent, 2)
+  b.Position = UDim2.fromOffset(x, y); b.Size = UDim2.fromOffset(w, h)
+  words(b, str, size); paint(b, "BackgroundColor3", role or "button"); round(b)
+  b.MouseButton1Click:Connect(function() playUISound(); onClick() end)
+  return b
+ end
+
+ local draft = { soft = PINK.soft, normal = PINK.normal, strong = PINK.strong, dark = false }
+ local part, hsv = "normal", { h = 0, s = 0, v = 1 }
+
+ local function fit()
+  if not scaler then return end
+  local v = getViewport()
+  scaler.Scale = math.max(0.5, math.min(1.4, (v.X - 16) / 470, (v.Y - 16) / 320))
+ end
+
+ local function buildStudio()
+  gui = Instance.new("ScreenGui"); gui.Name = "PAT_ThemeStudio"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true
+  gui.DisplayOrder = 2100; gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling; gui.Parent = pg
+  trackInst(gui)
+  rootFrame = box(gui, 0, 0, 470, 320, "panel", 14)
+  rootFrame.AnchorPoint = Vector2.new(0.5, 0.5); rootFrame.Position = UDim2.fromScale(0.5, 0.5); rootFrame.Active = true
+  scaler = mk("UIScale", rootFrame)
+  local bar = box(rootFrame, 8, 8, 454, 30, "title")
+  label(bar, "Theme studio", 0, 0, 454, 30, 16)
+  button(bar, "X", 422, 3, 28, 24, 14, function() gui.Enabled = false end, "accent")
+
+  local listCard = box(rootFrame, 8, 46, 150, 266, "row", 10)
+  local list = mk("ScrollingFrame", listCard, 2)
+  list.Position = UDim2.fromOffset(4, 4); list.Size = UDim2.fromOffset(142, 258); list.BackgroundTransparency = 1
+  list.ScrollBarThickness = 3; list.CanvasSize = UDim2.fromOffset(0, 0)
+
+  local view = box(rootFrame, 166, 46, 140, 170, nil, 10)
+  view.ClipsDescendants = true
+  local vBar = box(view, 8, 8, 124, 24, nil, 7, 2)
+  local vTitle = mk("TextLabel", vBar, 3); vTitle.BackgroundTransparency = 1; vTitle.Size = UDim2.fromScale(1, 1)
+  vTitle.Text = "Preview"; vTitle.TextSize = 13; vTitle.Font = Enum.Font.GothamBold
+  local vRows, vTexts, vInputs = {}, { vTitle }, {}
+  for i, str in ipairs({ "Brightness", "Range" }) do
+   local row = box(view, 8, 6 + i * 32, 124, 28, nil, 7, 2)
+   local t = mk("TextLabel", row, 3); t.BackgroundTransparency = 1; t.Position = UDim2.fromOffset(8, 0); t.Size = UDim2.fromOffset(70, 28)
+   t.Text = str; t.TextSize = 11; t.Font = Enum.Font.GothamBold; t.TextXAlignment = Enum.TextXAlignment.Left
+   local inp = box(row, 80, 5, 38, 18, nil, 5, 3)
+   vRows[i], vTexts[#vTexts + 1], vInputs[i] = row, t, inp
+  end
+  local vButtons = {}
+  for i, str in ipairs({ "Cancel", "Confirm" }) do
+   local b = mk("TextLabel", view, 2); b.Position = UDim2.fromOffset(8 + (i - 1) * 64, 104); b.Size = UDim2.fromOffset(60, 22)
+   b.Text = str; b.TextSize = 11; b.Font = Enum.Font.GothamBold; round(b, 7)
+   vButtons[i], vTexts[#vTexts + 1] = b, b
+  end
+  local vDock = box(view, 8, 134, 124, 28, nil, 8, 2)
+  local vTools = {}
+  for i = 1, 4 do vTools[i] = box(vDock, 5 + (i - 1) * 30, 4, 24, 20, nil, 6, 3) end
+
+  local gameBtn = button(rootFrame, "", 166, 224, 140, 26, 11, function()
+   TH.game = not TH.game; PAT_Set.set(GAMEKEY, TH.game); TH.refreshAll(); render()
+  end)
+  local delBtn
+  local status = label(rootFrame, "", 166, 288, 140, 24, 11)
+  status.TextWrapped = true
+
+  local edit = box(rootFrame, 314, 46, 148, 266, "row", 10)
+  local tabs, tabChips = {}, {}
+  local names = { { "soft", "Back" }, { "normal", "Main" }, { "strong", "Deep" } }
+  local sv = box(edit, 8, 46, 132, 84, nil, 8, 2)
+  local white = mk("Frame", sv, 3); white.Size = UDim2.fromScale(1, 1); white.BackgroundColor3 = Color3.new(1, 1, 1); round(white)
+  local g1 = mk("UIGradient", white); g1.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 0), NumberSequenceKeypoint.new(1, 1) })
+  local black = mk("Frame", sv, 4); black.Size = UDim2.fromScale(1, 1); black.BackgroundColor3 = Color3.new(0, 0, 0); round(black)
+  local g2 = mk("UIGradient", black); g2.Rotation = 90
+  g2.Transparency = NumberSequence.new({ NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(1, 0) })
+  local svKnob = box(sv, 0, 0, 14, 14, nil, 7, 5); svKnob.AnchorPoint = Vector2.new(0.5, 0.5); svKnob.BackgroundTransparency = 1
+  local ks = mk("UIStroke", svKnob); ks.Thickness = 2.5; ks.Color = Color3.new(1, 1, 1)
+  local hue = box(edit, 8, 136, 132, 14, nil, 7, 2); hue.BackgroundColor3 = Color3.new(1, 1, 1)
+  local gh = mk("UIGradient", hue); local ksq = {}
+  for i = 0, 6 do ksq[#ksq + 1] = ColorSequenceKeypoint.new(i / 6, Color3.fromHSV(i / 6, 1, 1)) end
+  gh.Color = ColorSequence.new(ksq)
+  local hueKnob = box(hue, 0, 0, 8, 20, nil, 4, 3); hueKnob.AnchorPoint = Vector2.new(0.5, 0.5); hueKnob.BackgroundColor3 = Color3.new(1, 1, 1)
+  local hs = mk("UIStroke", hueKnob); hs.Thickness = 2; hs.Color = Color3.new(0, 0, 0)
+  local hex = mk("TextBox", edit, 2); hex.Position = UDim2.fromOffset(8, 156); hex.Size = UDim2.fromOffset(132, 24)
+  hex.ClearTextOnFocus = false; words(hex, "", 13); paint(hex, "BackgroundColor3", "input"); round(hex)
+  local textBtn
+
+  local function customIndex(name)
+   for i, d in ipairs(customs) do if d.name == name then return i end end
+  end
+  local function paintDraft()
+   local mix = draft.soft:Lerp(draft.normal, 0.45)
+   local ink = draft.dark and Color3.fromRGB(232, 236, 244) or TEXT_COLOR
+   view.BackgroundColor3 = draft.soft; vBar.BackgroundColor3 = draft.normal; vDock.BackgroundColor3 = mix
+   for _, r in ipairs(vRows) do r.BackgroundColor3 = mix end
+   for _, r in ipairs(vInputs) do r.BackgroundColor3 = draft.normal:Lerp(draft.strong, 0.2) end
+   for _, b in ipairs(vButtons) do b.BackgroundColor3 = draft.normal end
+   for i, t in ipairs(vTools) do t.BackgroundColor3 = i == 2 and draft.strong or draft.normal end
+   for _, t in ipairs(vTexts) do t.TextColor3 = ink end
+   for k, chip in pairs(tabChips) do chip.BackgroundColor3 = draft[k] end
+   for k, t in pairs(tabs) do t.Text = k == part and ("[" .. t:GetAttribute("base") .. "]") or t:GetAttribute("base") end
+   sv.BackgroundColor3 = Color3.fromHSV(hsv.h, 1, 1)
+   svKnob.Position = UDim2.fromScale(hsv.s, 1 - hsv.v)
+   hueKnob.Position = UDim2.fromScale(hsv.h, 0.5)
+   hex.Text = "#" .. hexOf(draft[part])
+   textBtn.Text = draft.dark and "Text: light" or "Text: dark"
+  end
+  local function pick(k)
+   part = k
+   local h, s, v = draft[k]:ToHSV()
+   hsv.h, hsv.s, hsv.v = h, s, v
+   paintDraft()
+  end
+  local function loadDraft(name)
+   local th = THEMES[name] or PINK
+   draft.soft, draft.normal, draft.strong, draft.dark = th.soft, th.normal, th.strong, th.dark == true
+   pick(part)
+  end
+
+  local function fillList()
+   for _, c in ipairs(list:GetChildren()) do c:Destroy() end
+   local all = {}
+   for _, n in ipairs(NAMES) do all[#all + 1] = n end
+   for _, d in ipairs(customs) do all[#all + 1] = d.name end
+   for i, n in ipairs(all) do
+    local th = THEMES[n] or PINK
+    local b = mk("TextButton", list, 3); b.Text = ""; b.Position = UDim2.fromOffset(0, (i - 1) * 46); b.Size = UDim2.fromOffset(136, 42)
+    b.BackgroundColor3 = th.soft; round(b)
+    local t = mk("TextLabel", b, 4); t.BackgroundTransparency = 1; t.Position = UDim2.fromOffset(8, 3); t.Size = UDim2.fromOffset(122, 18)
+    t.Text = (n:gsub(" %(.-%)", "")); t.TextSize = 12; t.Font = Enum.Font.GothamBold; t.TextXAlignment = Enum.TextXAlignment.Left
+    t.TextColor3 = th.dark and Color3.fromRGB(232, 236, 244) or TEXT_COLOR
+    for j, c in ipairs({ th.soft, th.normal, th.strong }) do
+     local dot = box(b, 8 + (j - 1) * 40, 24, 36, 12, nil, 6, 4); dot.BackgroundColor3 = c
+     local s = mk("UIStroke", dot); s.Color = Color3.new(1, 1, 1); s.Thickness = 1
+    end
+    if n == TH.name then
+     local s = mk("UIStroke", b); s.Thickness = 2.5; s.Color = Color3.new(1, 1, 1); s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+    end
+    b.MouseButton1Click:Connect(function()
+     playUISound(); setTheme(n); loadDraft(n); render()
+     status.Text = "Theme applied"
+    end)
+   end
+   list.CanvasSize = UDim2.fromOffset(0, #all * 46)
+  end
+
+  render = function()
+   local c = chrome()
+   for i = #painted, 1, -1 do
+    local p = painted[i]
+    if p[1].Parent then p[1][p[2]] = c[p[3]] else table.remove(painted, i) end
+   end
+   gameBtn.Text = TH.game and "Game menus: ON" or "Game menus: OFF"
+   delBtn.Text = customIndex(TH.name) and "Delete theme" or "Built-in theme"
+   fillList()
+   paintDraft()
+  end
+
+  delBtn = button(rootFrame, "", 166, 256, 140, 26, 11, function()
+   local i = customIndex(TH.name)
+   if not i then return end
+   THEMES[TH.name] = nil; table.remove(customs, i); PAT_Set.set("customThemes", customs)
+   setTheme(DEFAULT); loadDraft(DEFAULT); render()
+   status.Text = "Theme deleted"
+  end)
+
+  for i, n in ipairs(names) do
+   local k = n[1]
+   local b = button(edit, n[2], 8 + (i - 1) * 45, 6, 42, 34, 10, function() pick(k) end, "input")
+   b.TextYAlignment = Enum.TextYAlignment.Top
+   b:SetAttribute("base", n[2])
+   tabs[k] = b
+   tabChips[k] = box(b, 6, 18, 30, 11, nil, 5, 3)
+  end
+  local function refreshColor()
+   draft[part] = Color3.fromHSV(hsv.h, hsv.s, hsv.v)
+   paintDraft()
+  end
+  textBtn = button(edit, "", 8, 186, 132, 22, 11, function() draft.dark = not draft.dark; paintDraft() end)
+  button(edit, "Auto", 8, 213, 64, 22, 11, function()
+   local h, s, v = draft.normal:ToHSV()
+   draft.soft = Color3.fromHSV(h, s * (draft.dark and 0.9 or 0.7), draft.dark and math.min(1, v * 1.2) or math.min(1, v * 1.12 + 0.05))
+   draft.strong = Color3.fromHSV(h, math.min(1, s * 1.1), v * 0.68)
+   pick(part)
+  end)
+  button(edit, "Random", 76, 213, 64, 22, 11, function()
+   local h = math.random()
+   draft.dark = math.random() < 0.25
+   draft.normal = Color3.fromHSV(h, 0.55, draft.dark and 0.3 or 0.95)
+   draft.soft = Color3.fromHSV(h, draft.dark and 0.45 or 0.38, draft.dark and 0.37 or 1)
+   draft.strong = Color3.fromHSV(h, 0.65, draft.dark and 0.2 or 0.65)
+   pick(part)
+  end)
+  button(edit, "Save and apply", 8, 240, 132, 22, 12, function()
+   local i = customIndex(TH.name)
+   local name = i and TH.name
+   if not i then
+    if #customs >= 6 then status.Text = "Limit: 6 themes. Delete one."; return end
+    local n = 1
+    while THEMES["My theme " .. n] ~= nil do n = n + 1 end
+    name = "My theme " .. n; i = #customs + 1
+   end
+   customs[i] = { name = name, soft = hexOf(draft.soft), normal = hexOf(draft.normal), strong = hexOf(draft.strong), dark = draft.dark }
+   THEMES[name] = makeTheme(customs[i]); PAT_Set.set("customThemes", customs)
+   setTheme(name); render()
+   status.Text = name .. " saved"
+  end, "accent")
+
+  local dragging, tracked, mode = false, nil, nil
+  local function drag(x, y)
+   local function frac(o, p, axis) return math.clamp((p - o.AbsolutePosition[axis]) / math.max(o.AbsoluteSize[axis], 1), 0, 1) end
+   if mode == "sv" then hsv.s = frac(sv, x, "X"); hsv.v = 1 - frac(sv, y, "Y")
+   else hsv.h = math.min(frac(hue, x, "X"), 0.999) end
+   refreshColor()
+  end
+  for obj, m in pairs({ [sv] = "sv", [hue] = "hue" }) do
+   obj.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+     dragging, tracked, mode = true, i, m; drag(i.Position.X, i.Position.Y)
+    end
+   end)
+  end
+  track(UIS.InputChanged:Connect(function(i)
+   if dragging and (i == tracked or (tracked.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement)) then
+    drag(i.Position.X, i.Position.Y)
+   end
+  end))
+  track(UIS.InputEnded:Connect(function(i)
+   if i == tracked or i.UserInputType == Enum.UserInputType.MouseButton1 then dragging = false end
+  end))
+  hex.FocusLost:Connect(function()
+   local t = hex.Text:gsub("#", ""):upper()
+   if #t == 6 and not t:find("[^0-9A-F]") then draft[part] = H(t); pick(part) else paintDraft() end
+  end)
+  track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(fit))
+  loadDraft(TH.name); render()
+ end
+
+ function TH.openStudio()
+  if not (gui and gui.Parent) then painted = {}; buildStudio() end
+  gui.Enabled = true; fit(); render()
+ end
+
+ do
+  local card = Instance.new("Frame", scroll); card.Size = UDim2.new(0.95, 0, 0, IS_MOBILE and 64 or 54); card.BackgroundColor3 = colorRow
+  Instance.new("UICorner", card).CornerRadius = UDim.new(0, 10)
+  local lab = Instance.new("TextLabel", card); lab.Size = UDim2.new(0.5, -12, 1, 0); lab.Position = UDim2.new(0, 12, 0, 0)
+  lab.BackgroundTransparency = 1; lab.Font = Enum.Font.GothamBold; lab.Text = "ui theme"; lab.TextColor3 = TEXT_COLOR
+  lab.TextSize = IS_MOBILE and 15 or 14; lab.TextXAlignment = Enum.TextXAlignment.Left
+  local btn = Instance.new("TextButton", card); btn.Size = UDim2.new(0.44, 0, 0.62, 0); btn.AnchorPoint = Vector2.new(1, 0.5)
+  btn.Position = UDim2.new(1, -10, 0.5, 0); btn.BackgroundColor3 = colorActivo; btn.Text = "Theme studio"; btn.TextColor3 = TEXT_COLOR
+  btn.Font = Enum.Font.GothamBold; btn.TextSize = IS_MOBILE and 13 or 12
+  Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 8)
+  btn.MouseButton1Click:Connect(function() playUISound(); TH.openStudio() end)
+ end
  task.spawn(function()
   while TH.alive do
    task.wait(3)
