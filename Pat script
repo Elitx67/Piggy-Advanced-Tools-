@@ -926,6 +926,48 @@ do
   end
  end
 end
+function PAT_CommitMany(list, mode)
+ local items = table.clone(list)
+ local functions = getFunctions()
+ local commitMove = functions and functions:FindFirstChild("CommitMove")
+ if #items <= 150 or not commitMove or (mode ~= "move" and mode ~= "rotate") then
+  for i, obj in ipairs(items) do
+   forceUpdate(obj, mode)
+   if i % 50 == 0 then task.wait() end
+  end
+  return
+ end
+ local jobs = {}
+ for _, obj in ipairs(items) do
+  if obj and obj.Parent then
+   local container = (obj.Name == "ColorPart" or obj.Name == "MouseFilterPart" or obj.Name == "base") and obj.Parent or obj
+   local cf = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+   lastCFs[container] = cf
+   moveTimestamps[container] = tick()
+   jobs[#jobs+1] = { container, cf, moveTimestamps[container] }
+  end
+ end
+ task.spawn(function()
+  local index, finished, failed = 0, 0, 0
+  showToast("Saving " .. #jobs .. " blocks...", colorInfo)
+  for _ = 1, 8 do
+   task.spawn(function()
+    while index < #jobs do
+     index = index + 1
+     local job = jobs[index]
+     if job[1].Parent and moveTimestamps[job[1]] == job[3] then
+      if not pcall(function() commitMove:InvokeServer(job[1], job[2]) end) then failed = failed + 1 end
+     end
+     finished = finished + 1
+     if finished % 25 == 0 then task.wait() end
+     if finished == #jobs then
+      showToast(failed == 0 and ("Saved " .. #jobs .. " blocks") or (failed .. " blocks failed to save"), failed == 0 and colorInfo or colorEliminarCard)
+     end
+    end
+   end)
+  end
+ end)
+end
 function forceUpdate(target, mode)
  if not target then return end
  local functions = getFunctions()
@@ -1677,7 +1719,7 @@ end
 function finishCustomRotate()
  if not isDragging then return end
  isDragging=false; restoreTransparencies(); unlockCamera()
- for _,obj in ipairs(selectedObjects) do forceUpdate(obj,currentMode) end
+ PAT_CommitMany(selectedObjects, currentMode)
  originalCFrames={}; proxyDirty=true
  updateProxy()
  PAT_RotatorV2:Update()
@@ -6787,7 +6829,7 @@ task.spawn(function()
   local root = getRoot()
   if root and root ~= watchedRoot then watchRoot(root); H.cache = {}; lastList = 0 end
   if root and not H.busy and not H.working then
-   if tick() - lastList > 2 then list = root:GetChildren(); idx = 1; lastList = tick() end
+   if tick() - lastList > 6 then list = root:GetChildren(); idx = 1; lastList = tick() end
    local last = math.min(idx + 249, #list)
    for i = idx, last do
     local c = list[i]
@@ -7203,6 +7245,7 @@ local function setBoxSelectMode(on)
   boxSelectStartPos = nil
   bsTouchA = nil
   bsTouchB = nil
+  if PAT_BOX then PAT_BOX.token = PAT_BOX.token + 1; unlockCamera() end
   bsCache = nil
   unlockCamera()
  end
@@ -7216,11 +7259,18 @@ local function updateBoxFrameFromCorners(a, b)
  boxSelectFrame.Size = UDim2.fromOffset(maxX - minX, maxY - minY)
 end
 local _bsLastUpdate = 0
-local MAX_BOX_SELECT = 250
+PAT_BOX = { token = 0, ready = false }
 local function buildBoxSelectCache()
- bsCache = {}
- local root = workspace:FindFirstChild("BuildModel") or workspace
+ PAT_BOX.token = PAT_BOX.token + 1
+ PAT_BOX.ready = false
+ local token, cache, step = PAT_BOX.token, {}, 0
+ bsCache = cache
+ local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") or workspace
+ task.spawn(function()
  for _, obj in ipairs(root:GetDescendants()) do
+  step = step + 1
+  if step % 500 == 0 then task.wait() end
+  if token ~= PAT_BOX.token then return end
   if obj:IsA("Model") or obj:IsA("BasePart") then
    local isSelectable = true
    if obj:IsA("Terrain") or obj.Name == "Baseplate" then isSelectable = false end
@@ -7239,70 +7289,87 @@ local function buildBoxSelectCache()
     if obj:IsA("Model") then cf, size = obj:GetBoundingBox() else cf, size = obj.CFrame, obj.Size end
     if cf and size and validVec(size) then
      local realT = obj:IsA("Model") and obj or getRealTarget(obj)
-     if realT then bsCache[#bsCache+1] = {t = realT, cf = cf, size = size} end
+      if realT then cache[#cache+1] = {t = realT, cf = cf, size = size} end
+     end
     end
    end
   end
- end
+ if token == PAT_BOX.token then PAT_BOX.ready = true end
+ end)
+end
+local function boxTest(e, minX, minY, maxX, maxY, centerOnly)
+ local cf, size = e.cf, e.size
+ local c, onScreen = cam:WorldToViewportPoint(cf.Position)
+ if not onScreen or c.X ~= c.X or c.Y ~= c.Y then return false end
+ if c.X >= minX and c.X <= maxX and c.Y >= minY and c.Y <= maxY then return true end
+ if centerOnly then return false end
+ local margin = math.max(size.X, size.Y, size.Z) * 50
+ if c.X + margin <= minX or c.X - margin >= maxX or c.Y + margin <= minY or c.Y - margin >= maxY then return false end
+ local hx, hy, hz = size.X/2, size.Y/2, size.Z/2
+ for x = -1, 1, 2 do for y = -1, 1, 2 do for z = -1, 1, 2 do
+  local p, vis = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(x*hx, y*hy, z*hz)))
+  if vis and p.X >= minX and p.X <= maxX and p.Y >= minY and p.Y <= maxY then return true end
+ end end end
+ return false
+end
+local function boxRect()
+ local p, z = boxSelectFrame.AbsolutePosition, boxSelectFrame.AbsoluteSize
+ return p.X, p.Y, p.X + z.X, p.Y + z.Y
 end
 local function updateLiveBoxSelect()
  local now = tick()
- local throttle = IS_MOBILE and 0.25 or 0.15
- if now - _bsLastUpdate < throttle then return end
+ local cache = bsCache
+ if not cache or now - _bsLastUpdate < math.max(0.15, #cache / 20000) then return end
  _bsLastUpdate = now
- local minX = boxSelectFrame.AbsolutePosition.X
- local minY = boxSelectFrame.AbsolutePosition.Y
- local maxX = minX + boxSelectFrame.AbsoluteSize.X
- local maxY = minY + boxSelectFrame.AbsoluteSize.Y
- if (maxX - minX) < 8 or (maxY - minY) < 8 then return end
- if not bsCache then buildBoxSelectCache() end
- local newSel, newTarget, hitSet, count = {}, nil, {}, 0
- for _, e in ipairs(bsCache) do
-  if count >= MAX_BOX_SELECT then break end
-  local realT = e.t
-  if realT.Parent and not hitSet[realT] then
-   local cf, size = e.cf, e.size
-   local centerPos, centerOnScreen = cam:WorldToViewportPoint(cf.Position)
-   if centerOnScreen and centerPos.X == centerPos.X and centerPos.Y == centerPos.Y then
-    local margin = math.max(size.X, size.Y, size.Z) * 50
-    if centerPos.X + margin > minX and centerPos.X - margin < maxX and centerPos.Y + margin > minY and centerPos.Y - margin < maxY then
-     local intersects = false
-     local hx, hy, hz = size.X/2, size.Y/2, size.Z/2
-     local pts = {
-      cf.Position,
-      (cf * CFrame.new( hx, hy, hz)).Position, (cf * CFrame.new(-hx, hy, hz)).Position,
-      (cf * CFrame.new( hx, -hy, hz)).Position, (cf * CFrame.new( hx, hy, -hz)).Position,
-      (cf * CFrame.new(-hx, -hy, hz)).Position, (cf * CFrame.new( hx, -hy, -hz)).Position,
-      (cf * CFrame.new(-hx, hy, -hz)).Position, (cf * CFrame.new(-hx, -hy, -hz)).Position,
-     }
-     for _, wp in ipairs(pts) do
-      local sp, onScreen = cam:WorldToViewportPoint(wp)
-      if onScreen and sp.X == sp.X and sp.Y == sp.Y and sp.X >= minX and sp.X <= maxX and sp.Y >= minY and sp.Y <= maxY then
-       intersects = true
-       break
-      end
-     end
-     if intersects then
-      hitSet[realT] = true
-      newSel[#newSel+1] = realT
-      newTarget = realT
-      count = count + 1
-     end
-    end
+ local minX, minY, maxX, maxY = boxRect()
+ local count = 0
+ for _, e in ipairs(cache) do
+  if e.t.Parent and boxTest(e, minX, minY, maxX, maxY, true) then count = count + 1 end
+ end
+ boxSelectLabel.Text = "box select: ~" .. count .. " blocks"
+end
+local function finishBoxSelect()
+ local minX, minY, maxX, maxY = boxRect()
+ boxSelectFrame.Visible = false
+ boxSelectActive = false
+ if (maxX - minX) < 8 or (maxY - minY) < 8 or not bsCache then
+  bsCache = nil; unlockCamera(); return
+ end
+ local cache, token = bsCache, PAT_BOX.token
+ task.spawn(function()
+  while not PAT_BOX.ready and token == PAT_BOX.token do
+   boxSelectLabel.Text = "reading build..."
+   task.wait()
+  end
+  if token ~= PAT_BOX.token then return end
+  local picked, seen = {}, {}
+  for i, e in ipairs(cache) do
+   if e.t.Parent and not seen[e.t] and boxTest(e, minX, minY, maxX, maxY, false) then
+    seen[e.t] = true
+    picked[#picked+1] = e.t
+   end
+   if i % 250 == 0 then
+    boxSelectLabel.Text = "selecting " .. #picked .. "..."
+    task.wait()
+    if token ~= PAT_BOX.token then return end
    end
   end
- end
- selectedObjects = newSel
- targetPart = newTarget
- if targetPart then
-  updateProxy()
-  outline.LineThickness = outlineThickness
-  outline.Adornee = proxyPart
- else
-  outline.Adornee = nil
-  proxyPart.CFrame = CFrame.new(0, 10000, 0)
- end
- updatePanel()
+  bsCache = nil
+  unlockCamera()
+  boxSelectLabel.Text = "box select: " .. #picked .. " selected"
+  selectedObjects = picked
+  targetPart = picked[#picked]
+  if targetPart then
+   updateProxy()
+   outline.LineThickness = outlineThickness
+   outline.Adornee = proxyPart
+   playUISound(); togglePanel(true); updatePanel(); activateMove()
+  else
+   outline.Adornee = nil
+   proxyPart.CFrame = CFrame.new(0, 10000, 0)
+   updatePanel()
+  end
+ end)
 end
 track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if not boxSelectModeEnabled then return end
@@ -7314,7 +7381,7 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
   boxSelectFrame.Size = UDim2.fromOffset(2, 2)
   boxSelectFrame.Visible = true
   boxSelectActive = true
-  bsCache = nil
+  buildBoxSelectCache()
   lockCamera()
  elseif bsTouchB == nil and input ~= bsTouchA.id then
   bsTouchB = {id=input, pos=Vector2.new(input.Position.X, input.Position.Y)}
@@ -7355,25 +7422,13 @@ track(Services.UserInput.InputEnded:Connect(function(input)
   elseif bsTouchB and input == bsTouchB.id then
    bsTouchB = nil
   end
-  if bsTouchA == nil then
-   boxSelectActive = false
-   boxSelectFrame.Visible = false
-   bsCache = nil
-   unlockCamera()
-   if #selectedObjects > 0 then
-    playUISound(); togglePanel(true); updatePanel(); activateMove()
-   end
+  if bsTouchA == nil and boxSelectActive then
+   finishBoxSelect()
   end
  elseif input.UserInputType == Enum.UserInputType.MouseButton1 then
   if not boxSelectStartPos then return end
   boxSelectStartPos = nil
-  boxSelectActive = false
-  boxSelectFrame.Visible = false
-  bsCache = nil
-  unlockCamera()
-  if #selectedObjects > 0 then
-   playUISound(); togglePanel(true); updatePanel(); activateMove()
-  end
+  finishBoxSelect()
  end
 end))
 track(Services.UserInput.InputBegan:Connect(function(input, processed)
@@ -7384,9 +7439,9 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  boxSelectFrame.Position = UDim2.fromOffset(input.Position.X, input.Position.Y)
  boxSelectFrame.Size = UDim2.fromOffset(0, 0)
  boxSelectFrame.Visible = true
- boxSelectActive = true
- bsCache = nil
- lockCamera()
+  boxSelectActive = true
+  buildBoxSelectCache()
+  lockCamera()
 end))
 settingsFrame=Instance.new("Frame",TopUI)
 settingsFrame.AnchorPoint=Vector2.new(0.5,0.5); settingsFrame.Position=UDim2.new(0.5,0,0.5,0)
@@ -8513,7 +8568,7 @@ function finishHandleDrag()
   if isRot then h.Axes=Axes.new(Enum.Axis.X,Enum.Axis.Y,Enum.Axis.Z)
   else h.Faces=Faces.new(Enum.NormalId.Top,Enum.NormalId.Bottom,Enum.NormalId.Left,Enum.NormalId.Right,Enum.NormalId.Front,Enum.NormalId.Back) end
  end)
- for _,obj in ipairs(selectedObjects) do forceUpdate(obj,currentMode) end
+ PAT_CommitMany(selectedObjects, currentMode)
  originalCFrames={}; proxyDirty=true
 end
 function applyFocus(h,isRot,callbackReset)
@@ -8562,7 +8617,7 @@ function activateMove()
  if visualDraggers.move._upConn then visualDraggers.move._upConn:Disconnect() end
  visualDraggers.move._upConn = visualDraggers.move.MouseButton1Up:Connect(function()
   isDragging=false; restoreTransparencies(); unlockCamera()
-  for _,obj in ipairs(selectedObjects) do forceUpdate(obj,currentMode) end
+  PAT_CommitMany(selectedObjects, currentMode)
   originalCFrames={}; proxyDirty=true
  end)
 end
@@ -9912,14 +9967,26 @@ do local okL, errL = pcall(function()
    a = a.Parent
   end
  end))
+ local function check(d)
+  if not LPR.on or not d.Parent then return end
+  local t = d.Text
+  if #t > 40 or labelKey(d) ~= "R" or d:IsDescendantOf(gui) then return end
+  pcall(attach, d)
+ end
+ local function relevant(d)
+  local menus = pg:FindFirstChild("Menu")
+  return (d:IsA("TextLabel") or d:IsA("TextButton")) and not (menus and d:IsDescendantOf(menus))
+ end
+ track(pg.DescendantAdded:Connect(function(d)
+  if LPR.on and relevant(d) then task.delay(0.3, check, d) end
+ end))
  task.spawn(function()
-  while PAT_LIGHTPICK == LPR and MainUI.Parent do
-   if LPR.on then
-    for _, d in ipairs(pg:GetDescendants()) do
-     if labelKey(d) == "R" and not d:IsDescendantOf(gui) then pcall(attach, d) end
-    end
-   end
-   task.wait(0.7)
+  local root = pg:FindFirstChild("BuildModeGui")
+  if not root then return end
+  for i, d in ipairs(root:GetDescendants()) do
+   if PAT_LIGHTPICK ~= LPR then return end
+   if relevant(d) then check(d) end
+   if i % 300 == 0 then task.wait() end
   end
  end)
  function LPR.setOn(v) LPR.on = v end
@@ -12054,16 +12121,17 @@ local function tryHideFrom(obj)
  end
 end
 task.spawn(function()
+ local shown = false
  while Gui and Gui.Parent do
-  if hideGameMenu and SoundPanelVisible() then
-   local n = 0
-   for _, d in ipairs(PlayerGui:GetDescendants()) do
+  local visible = hideGameMenu and SoundPanelVisible()
+  if visible and not shown then
+   for n, d in ipairs(PlayerGui:GetDescendants()) do
     if d:IsA("TextLabel") or d:IsA("TextButton") then pcall(tryHideFrom, d) end
-    n += 1
-    if n % 400 == 0 then task.wait() end
+    if n % 300 == 0 then task.wait() end
    end
   end
-  task.wait(0.25)
+  shown = visible
+  task.wait(0.5)
  end
 end)
 track(PlayerGui.DescendantAdded:Connect(function(obj)
@@ -12993,6 +13061,7 @@ local okNB, errNB = pcall(function()
   return targetPart ~= nil and (currentMode == "move" or currentMode == "rotate" or currentMode == "scale")
  end
  function NB.find()
+   if NB.findFail and os.clock() - NB.findFail < 10 then return nil end
   local pg = lp:FindFirstChild("PlayerGui")
   local gui = pg and pg:FindFirstChild("BuildModeGui")
   if not gui then return nil end
@@ -13008,7 +13077,8 @@ local okNB, errNB = pcall(function()
     if map.Move and map.Resize then return bar, map end
    end
   end
-  return nil
+  NB.findFail = os.clock()
+   return nil
  end
  function NB.nativeMode(m)
   if BM and m then pcall(function() BM:SetMode(m) end) end
@@ -13133,6 +13203,7 @@ local okNB, errNB = pcall(function()
   local c = NB.bbar
   if c and c.Parent then return c end
   NB.bbar = nil
+   if NB.barFail and os.clock() - NB.barFail < 10 then return nil end
   local gui = lp:FindFirstChild("PlayerGui") and lp.PlayerGui:FindFirstChild("BuildModeGui")
   if not gui then return nil end
   for _, f in ipairs(gui:GetDescendants()) do
@@ -13153,7 +13224,8 @@ local okNB, errNB = pcall(function()
     end
    end
   end
-  return nil
+  NB.barFail = os.clock()
+   return nil
  end
  function NB.gridAnchor()
   local bb = NB.bottomBar()
@@ -14101,7 +14173,7 @@ local okFt, errFt = pcall(function()
   while F.alive do
    task.wait(3)
    if F.mode ~= "Default" then
-    for _, r in ipairs(findRoots(F.game)) do hook(r); pcall(sweep, r) end
+    for _, r in ipairs(findRoots(F.game)) do if not F.hooked[r] then hook(r); pcall(sweep, r) end end
    end
   end
  end)
@@ -14157,7 +14229,7 @@ local okTh, errTh = pcall(function()
  end
  local GAME_GUIS = { BuildModeGui = true, Menu = true, Popups = true, GameGUI = true, SpectateMenu = true, StopGame = true, RateGui = true, CutsceneGui = true }
  local TH = { alive = true, name = "Pink (default)", theme = nil, game = false, gen = 0, hooked = {},
-    rec = setmetatable({}, { __mode = "k" }), watched = setmetatable({}, { __mode = "k" }) }
+    rec = {}, watched = {}, tracked = {}, inverse = {} }
  PAT_Theme = TH
  local function ceq(a, b) return math.abs(a.R - b.R) < 0.002 and math.abs(a.G - b.G) < 0.002 and math.abs(a.B - b.B) < 0.002 end
  local function lum(c) return (0.2126 * c.R + 0.7152 * c.G + 0.0722 * c.B) * 255 end
@@ -14244,20 +14316,41 @@ local okTh, errTh = pcall(function()
   if gp and p:IsA("GuiObject") and (prop == "BackgroundColor3" or prop == "Color" or prop == "ImageColor3") and paletteParent(gp, "BackgroundColor3") then return true end
   return false
  end
+ local function colorKey(c, kind)
+  return string.format("%s%d,%d,%d", kind, math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+ end
+ local function keep(o)
+  if TH.tracked[o] then return end
+  TH.tracked[o] = true
+  o.Destroying:Connect(function() TH.rec[o] = nil; TH.watched[o] = nil; TH.tracked[o] = nil end)
+ end
  function TH.applyProp(o, prop, kind, th)
-  if th and TH.isProtected(o, prop) then th = nil end
-  local rec = TH.rec[o]
-  if not rec then rec = {}; TH.rec[o] = rec end
   local cur = o[prop]
-  local r = rec[prop]
-  local orig = (r and ceq(cur, r.applied)) and r.orig or cur
+  local rec = TH.rec[o]
+  local r = rec and rec[prop]
+  local orig, protected = cur, nil
+  if r and ceq(cur, r.applied) then orig = r.orig
+  else
+   local back = TH.inverse[colorKey(cur, kind)]
+   if back then
+    protected = TH.isProtected(o, prop)
+    if not protected then orig = back end
+   end
+  end
   local mapped = th and mapColor(orig, kind, th) or nil
   if mapped then
+   if protected == nil then protected = TH.isProtected(o, prop) end
+   if protected then mapped = nil end
+  end
+  if mapped then
    if not ceq(cur, mapped) then o[prop] = mapped end
+   if not rec then rec = {}; TH.rec[o] = rec; keep(o) end
    rec[prop] = { orig = orig, applied = mapped }
+   local _, sat, val = mapped:ToHSV()
+   if sat > 0.12 or val < 0.45 then TH.inverse[colorKey(mapped, kind)] = orig end
   else
-   if r and ceq(cur, r.applied) and not ceq(cur, orig) then o[prop] = orig end
-   rec[prop] = nil
+   if not ceq(cur, orig) then o[prop] = orig end
+   if rec then rec[prop] = nil end
   end
  end
  function TH.watch(o)
