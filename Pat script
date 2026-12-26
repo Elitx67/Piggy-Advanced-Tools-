@@ -256,6 +256,28 @@ function getModeBoxColor(mode)
  end
  return toolColors[mode]
 end
+function PAT_Gizmo(cf, size, keepPosition)
+ if math.max(size.X, size.Y, size.Z) <= 40 then
+  if not keepPosition then PAT_GizmoOffset = nil end
+  return cf, size
+ end
+ local camera = workspace.CurrentCamera
+ if not keepPosition then
+  if isDragging and PAT_GizmoOffset then
+   cf = cf + PAT_GizmoOffset
+  else
+   PAT_GizmoOffset = nil
+   local _, onScreen = camera:WorldToViewportPoint(cf.Position)
+   if not onScreen then
+    local anchor = camera.CFrame.Position + camera.CFrame.LookVector * 30
+    PAT_GizmoOffset = anchor - cf.Position
+    cf = cf + PAT_GizmoOffset
+   end
+  end
+ end
+ local cap = math.max(8, (camera.CFrame.Position - cf.Position).Magnitude * 0.5)
+ return cf, Vector3.new(math.min(size.X, cap), math.min(size.Y, cap), math.min(size.Z, cap))
+end
 local ArrowDragger = {}
 ArrowDragger.__index = ArrowDragger
 setmetatable(ArrowDragger, BaseAdornment)
@@ -340,6 +362,7 @@ function ArrowDragger.new(_)
       local v_u_36
       if v35:IsA("BasePart") then v_u_36 = v35:GetPivot()
       elseif v35:IsA("Model") then v_u_36 = v35:GetBoundingBox() end
+      if v35:IsA("BasePart") then v_u_36 = (PAT_Gizmo(v_u_36, v35.Size)) end
       if useGlobalSpace then v_u_36 = CFrame.new(v_u_36.Position) end
       v_u_26 = Services.UserInput.InputChanged:Connect(function(p38)
        if p38.UserInputType == Enum.UserInputType.MouseMovement or p38.UserInputType == Enum.UserInputType.Touch then
@@ -389,6 +412,7 @@ function ArrowDragger.new(_)
       math.abs(rx.Z) * v51.X + math.abs(ry.Z) * v51.Y + math.abs(rz.Z) * v51.Z)
      v50 = CFrame.new(v50.Position)
     end
+    v50, v51 = PAT_Gizmo(v50, v51)
     local v52 = v51 + Vector3.new(1, 1, 1)
     local camCF = workspace.CurrentCamera.CFrame
     local sinFov = math.sin(math.rad(workspace.CurrentCamera.FieldOfView))
@@ -5838,8 +5862,10 @@ local NEG_MIN_PIECE = 0.05
 local NEG_MAX_PIECES = math.huge
 local NEG_MAX_TARGETS = math.huge
 function PAT_BlockOf(inst)
- local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap")
- if not root or not inst or not inst:IsDescendantOf(root) then return nil end
+ if not inst then return nil end
+ local root = workspace:FindFirstChild("BuildModel")
+ if not root or not inst:IsDescendantOf(root) then root = workspace:FindFirstChild("LoadedMap") end
+ if not root or not inst:IsDescendantOf(root) then return nil end
  local top, x = nil, inst
  while x and x ~= root do
   if x:IsA("Model") then top = x end
@@ -7245,7 +7271,7 @@ local function setBoxSelectMode(on)
   boxSelectStartPos = nil
   bsTouchA = nil
   bsTouchB = nil
-  if PAT_BOX then PAT_BOX.token = PAT_BOX.token + 1; unlockCamera() end
+  if PAT_BOX then PAT_BOX.token = PAT_BOX.token + 1; PAT_BOX.busy = false end
   bsCache = nil
   unlockCamera()
  end
@@ -7265,12 +7291,23 @@ local function buildBoxSelectCache()
  PAT_BOX.ready = false
  local token, cache, step = PAT_BOX.token, {}, 0
  bsCache = cache
- local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") or workspace
+ local root = workspace:FindFirstChild("BuildModel")
+ if not root or #root:GetChildren() == 0 then root = workspace:FindFirstChild("LoadedMap") or workspace end
  task.spawn(function()
+ local multi = {}
  for _, obj in ipairs(root:GetDescendants()) do
   step = step + 1
   if step % 500 == 0 then task.wait() end
   if token ~= PAT_BOX.token then return end
+  if obj:IsA("BasePart") and obj.Name ~= "MouseFilterPart" and obj.Name ~= "base" then
+   local block = PAT_BlockOf(obj)
+   if block then
+    if multi[block] == nil then multi[block] = PAT_IsMulti(block) end
+    if multi[block] and isSelectableHit(obj) and validVec(obj.Size) then
+     cache[#cache+1] = {t = block, cf = obj.CFrame, size = obj.Size}
+    end
+   end
+  end
   if obj:IsA("Model") or obj:IsA("BasePart") then
    local isSelectable = true
    if obj:IsA("Terrain") or obj.Name == "Baseplate" then isSelectable = false end
@@ -7300,11 +7337,13 @@ end
 local function boxTest(e, minX, minY, maxX, maxY, centerOnly)
  local cf, size = e.cf, e.size
  local c, onScreen = cam:WorldToViewportPoint(cf.Position)
- if not onScreen or c.X ~= c.X or c.Y ~= c.Y then return false end
- if c.X >= minX and c.X <= maxX and c.Y >= minY and c.Y <= maxY then return true end
+ if c.X ~= c.X or c.Y ~= c.Y then return false end
+ if onScreen and c.X >= minX and c.X <= maxX and c.Y >= minY and c.Y <= maxY then return true end
  if centerOnly then return false end
- local margin = math.max(size.X, size.Y, size.Z) * 50
- if c.X + margin <= minX or c.X - margin >= maxX or c.Y + margin <= minY or c.Y - margin >= maxY then return false end
+ if c.Z > 0 then
+  local margin = math.max(size.X, size.Y, size.Z) * 50
+  if c.X + margin <= minX or c.X - margin >= maxX or c.Y + margin <= minY or c.Y - margin >= maxY then return false end
+ end
  local hx, hy, hz = size.X/2, size.Y/2, size.Z/2
  for x = -1, 1, 2 do for y = -1, 1, 2 do for z = -1, 1, 2 do
   local p, vis = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(x*hx, y*hy, z*hz)))
@@ -7336,6 +7375,7 @@ local function finishBoxSelect()
   bsCache = nil; unlockCamera(); return
  end
  local cache, token = bsCache, PAT_BOX.token
+ PAT_BOX.busy = true
  task.spawn(function()
   while not PAT_BOX.ready and token == PAT_BOX.token do
    boxSelectLabel.Text = "reading build..."
@@ -7359,15 +7399,22 @@ local function finishBoxSelect()
   boxSelectLabel.Text = "box select: " .. #picked .. " selected"
   selectedObjects = picked
   targetPart = picked[#picked]
+  PAT_BOX.busy = false
+  local function step(name, fn)
+   local ok, err = pcall(fn)
+   if not ok then warn("[PAT] box select " .. name .. ": " .. tostring(err)) end
+  end
   if targetPart then
-   updateProxy()
+   step("proxy", updateProxy)
    outline.LineThickness = outlineThickness
    outline.Adornee = proxyPart
-   playUISound(); togglePanel(true); updatePanel(); activateMove()
+   step("move", activateMove)
+   step("sound", playUISound)
+   step("panel", function() togglePanel(true); updatePanel() end)
   else
    outline.Adornee = nil
    proxyPart.CFrame = CFrame.new(0, 10000, 0)
-   updatePanel()
+   step("panel", updatePanel)
   end
  end)
 end
@@ -7375,6 +7422,7 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if not boxSelectModeEnabled then return end
  if input.UserInputType ~= Enum.UserInputType.Touch then return end
  if processed then return end
+ if PAT_BOX.busy then return end
  if bsTouchA == nil then
   bsTouchA = {id=input, pos=Vector2.new(input.Position.X, input.Position.Y)}
   boxSelectFrame.Position = UDim2.fromOffset(input.Position.X - 1, input.Position.Y - 1)
@@ -7434,7 +7482,7 @@ end))
 track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if not boxSelectModeEnabled then return end
  if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
- if processed then return end
+ if processed or PAT_BOX.busy then return end
  boxSelectStartPos = Vector2.new(input.Position.X, input.Position.Y)
  boxSelectFrame.Position = UDim2.fromOffset(input.Position.X, input.Position.Y)
  boxSelectFrame.Size = UDim2.fromOffset(0, 0)
@@ -8625,7 +8673,7 @@ function activateRotate()
  if not targetPart then return end
  clearH(false); currentMode="rotate"; snapInput.Text=snapMemory.rotate; updateGridUI(true)
  outline.Color3=toolColors.rotate
- rotateProxy.Size=proxyPart.Size; rotateProxy.CFrame=proxyPart.CFrame
+ rotateProxy.Size=select(2, PAT_Gizmo(proxyPart.CFrame, proxyPart.Size, true)); rotateProxy.CFrame=proxyPart.CFrame
  if useAdvancedRotate then
   currentAxis=nil; initialAngle=0; currentAngle=0
   if USE_NEW_ROTATE_DRAGGER then getRotateDraggerNew():SetAdornee(rotateProxy)
@@ -10993,7 +11041,7 @@ track(Services.Run.RenderStepped:Connect(function()
  local show=not (isBarHidden and hideHandlesOnClose)
  if proxyDirty then updateProxy(); proxyDirty=false end
  if currentMode=="rotate" and targetPart and not isDragging then
-  rotateProxy.Size=proxyPart.Size; rotateProxy.CFrame=proxyPart.CFrame
+ rotateProxy.Size=select(2, PAT_Gizmo(proxyPart.CFrame, proxyPart.Size, true)); rotateProxy.CFrame=proxyPart.CFrame
  end
  if handles.r then handles.r.Adornee=(currentMode=="rotate" and show) and rotateProxy or nil end
  if rotateDraggerNew then
