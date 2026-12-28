@@ -524,6 +524,16 @@ function loadAssets()
  end)
 end
 local _fnCache = nil
+function PAT_PosKey(p)
+ return math.floor(p.X * 20 + 0.5) .. "," .. math.floor(p.Y * 20 + 0.5) .. "," .. math.floor(p.Z * 20 + 0.5)
+end
+function PAT_Place(remote, tpl, cf, color, mat)
+ PAT_PO = PAT_PO or { on = true, skip = {} }
+ PAT_PO.own = PAT_PO.own or {}
+ PAT_PO.own[PAT_PosKey(cf.Position)] = true
+ if not PAT_InvokeFn then PAT_InvokeFn = Instance.new("RemoteFunction").InvokeServer end
+ return PAT_InvokeFn(remote, tpl, cf, color, mat)
+end
 function getFunctions()
  if _fnCache and _fnCache.Parent then return _fnCache end
  _fnCache = Services.Replicated:FindFirstChild("Functions", true)
@@ -4217,7 +4227,7 @@ do
  trackInst(tFolder)
  local items, curCol, curSel = {}, nil, {}
  local lastT = 0
- local MAX_ADORN = 160
+ local MAX_ADORN = 500
  local function clearTint()
   for _, a in ipairs(items) do pcall(function() a:Destroy() end) end
   items = {}; curCol = nil; curSel = {}
@@ -4244,6 +4254,20 @@ do
   a.ZIndex = 1
   a.Parent = tFolder
   items[#items + 1] = a
+  return a
+ end
+ local function addBlock(obj, col, tr)
+  if obj:IsA("BasePart") then addAdorn(obj, col, tr); return end
+  local full = obj:FindFirstChild("MouseFilterPart") or obj:FindFirstChild("base")
+  if full and full:IsA("BasePart") then addAdorn(full, col, tr); return end
+  local anchor = obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+  if not anchor then return end
+  local cf, size = getModelVisualBox(obj)
+  local a = addAdorn(anchor, col, tr)
+  if a then
+   a.Size = size + Vector3.new(0.04, 0.04, 0.04)
+   a.CFrame = anchor.CFrame:ToObjectSpace(cf)
+  end
  end
  track(Services.Run.Heartbeat:Connect(function()
   local now = tick()
@@ -4257,21 +4281,9 @@ do
   if curCol == col and sameList(curSel, selectedObjects) then return end
   clearTint()
   curCol = col; curSel = table.clone(selectedObjects)
-  local tr = (currentMode == "move") and 0.9 or 0.6
+  local tr = (currentMode == "move") and 0.75 or 0.6
   for _, obj in ipairs(selectedObjects) do
-   if obj and obj.Parent then
-    if obj:IsA("BasePart") then
-     addAdorn(obj, col, tr)
-    else
-     local n = 0
-     for _, d in ipairs(obj:GetDescendants()) do
-      if d:IsA("BasePart") and d.Name ~= "MouseFilterPart" and d.Transparency < 1 then
-       addAdorn(d, col, tr); n = n + 1
-       if n >= 6 then break end
-      end
-     end
-    end
-   end
+   if obj and obj.Parent then addBlock(obj, col, tr) end
   end
  end))
 end
@@ -6245,7 +6257,7 @@ local function runNegate(placeFunc, moveFunc, destroyFunc, fillFunc)
     for _, piece in ipairs(plan.pieces) do
      local pcf = plan.cf * CFrame.new(piece.center)
      local tempCF = pcf + Vector3.new(math.random(100,500), 100, math.random(100,500))
-     local okP, nb = pcall(function() return placeFunc:InvokeServer(asset, tempCF, brick, mat) end)
+     local okP, nb = pcall(function() return PAT_Place(placeFunc, asset, tempCF, brick, mat) end)
      if okP and nb and nb.Parent then
       invokeResize(nb, tempCF, piece.size)
       pcall(function() moveFunc:InvokeServer(nb, pcf) end)
@@ -6418,7 +6430,7 @@ function performConvert(blockTemplate)
   task.spawn(function()
    local randomOffset=Vector3.new(math.random(100,500),100,math.random(100,500))
    local tempCF=targetCF+randomOffset
-   local success,newBlock=pcall(function() return placeFunc:InvokeServer(blockTemplate,tempCF,currentColor,currentMaterial) end)
+   local success,newBlock=pcall(function() return PAT_Place(placeFunc,blockTemplate,tempCF,currentColor,currentMaterial) end)
    if success and newBlock then
     if autoResizeOnConvert then task.wait(0.05); invokeResizeVerified(newBlock,tempCF,targetSize) end
     pcall(function() moveFunc:InvokeServer(newBlock,targetCF) end)
@@ -6922,7 +6934,7 @@ function H.blink(created)
   task.wait(0.06)
   local prev = currentMode
   pcall(clearH, true)
-  task.wait(0.2)
+  task.wait(0.05)
   selectedObjects = list; targetPart = list[1]
   pcall(function()
    updateProxy(); outline.LineThickness = outlineThickness; outline.Adornee = proxyPart
@@ -7273,7 +7285,7 @@ local function setBoxSelectMode(on)
   boxSelectStartPos = nil
   bsTouchA = nil
   bsTouchB = nil
-  if PAT_BOX then PAT_BOX.token = PAT_BOX.token + 1; PAT_BOX.busy = false end
+  if PAT_BOX then PAT_BOX.token = PAT_BOX.token + 1; PAT_BOX.busy = false; PAT_BOX.view = nil end
   bsCache = nil
   unlockCamera()
  end
@@ -7348,9 +7360,18 @@ local function buildBoxSelectCache()
   if token == PAT_BOX.token then PAT_BOX.ready = true end
  end)
 end
+local function boxProject(p)
+ local view = PAT_BOX.view
+ if not view then return cam:WorldToViewportPoint(p) end
+ local rel = view.cf:PointToObjectSpace(p)
+ local z = -rel.Z
+ local k = view.h / 2 / (math.max(math.abs(z), 0.001) * view.tan)
+ local x, y = view.w / 2 + rel.X * k, view.h / 2 - rel.Y * k
+ return Vector3.new(x, y, z), z > 0 and x >= 0 and x <= view.w and y >= 0 and y <= view.h
+end
 local function boxTest(e, minX, minY, maxX, maxY, centerOnly)
  local cf, size = e.cf, e.size
- local c, onScreen = cam:WorldToViewportPoint(cf.Position)
+ local c, onScreen = boxProject(cf.Position)
  if c.X ~= c.X or c.Y ~= c.Y then return false end
  if onScreen and c.X >= minX and c.X <= maxX and c.Y >= minY and c.Y <= maxY then return true end
  if centerOnly then return false end
@@ -7360,7 +7381,7 @@ local function boxTest(e, minX, minY, maxX, maxY, centerOnly)
  end
  local hx, hy, hz = size.X/2, size.Y/2, size.Z/2
  for x = -1, 1, 2 do for y = -1, 1, 2 do for z = -1, 1, 2 do
-  local p, vis = cam:WorldToViewportPoint(cf:PointToWorldSpace(Vector3.new(x*hx, y*hy, z*hz)))
+  local p, vis = boxProject(cf:PointToWorldSpace(Vector3.new(x*hx, y*hy, z*hz)))
   if vis and p.X >= minX and p.X <= maxX and p.Y >= minY and p.Y <= maxY then return true end
  end end end
  return false
@@ -7411,6 +7432,8 @@ local function finishBoxSelect()
  end
  local cache, token = bsCache, PAT_BOX.token
  PAT_BOX.busy = true
+ local vps = cam.ViewportSize
+ PAT_BOX.view = { cf = cam.CFrame, w = vps.X, h = vps.Y, tan = math.tan(math.rad(cam.FieldOfView) / 2) }
  local function step(name, fn)
   local ok, err = pcall(fn)
   if not ok then warn("[PAT] box select " .. name .. ": " .. tostring(err)); PAT_BOX.err = name .. ": " .. tostring(err) end
@@ -7436,6 +7459,7 @@ local function finishBoxSelect()
   if #picked == 0 then step("ray", function() boxRayPick(minX, minY, maxX, maxY, picked, seen) end) end
   bsCache = nil
   PAT_BOX.busy = false
+  PAT_BOX.view = nil
   unlockCamera()
   selectedObjects = picked
   targetPart = picked[#picked]
@@ -7460,6 +7484,9 @@ track(Services.UserInput.InputBegan:Connect(function(input, processed)
  if input.UserInputType ~= Enum.UserInputType.Touch then return end
  if processed then return end
  if PAT_BOX.busy then return end
+ local function lost(t) return t and (t.id.UserInputState == Enum.UserInputState.End or t.id.UserInputState == Enum.UserInputState.Cancel) end
+ if lost(bsTouchB) then bsTouchB = nil end
+ if lost(bsTouchA) then bsTouchA = bsTouchB; bsTouchB = nil end
  if bsTouchA == nil then
   bsTouchA = {id=input, pos=Vector2.new(input.Position.X, input.Position.Y)}
   PAT_BOX.rect = nil
@@ -7668,32 +7695,21 @@ local ok, err = pcall(function()
  end
  local function hideNative()
   pcall(function()
-   local ps = lp:FindFirstChild("PlayerScripts")
-   local sp = game:FindFirstChild("StarterPlayer")
-   local ssp = sp and sp:FindFirstChild("StarterPlayerScripts")
-   for _, holder in ipairs({ ps, ssp }) do
-    local sc = holder and holder:FindFirstChild("Noclip")
-    if sc and (sc:IsA("LocalScript") or sc:IsA("Script")) then remember(sc, "Disabled"); sc.Disabled = true end
-   end
-   local flag = RS:FindFirstChild("NoclipEnabled")
-   if flag and flag:IsA("ValueBase") then remember(flag, "Value"); flag.Value = false end
-   for _, gname in ipairs({ "BuildModeGui", "BuildGui" }) do
-    local bg = lp.PlayerGui:FindFirstChild(gname)
-    local mb = bg and bg:FindFirstChild("MobileButtons")
-    local ng = mb and mb:FindFirstChild("NoclipGui")
-    if ng then
-     if ng:IsA("GuiObject") then remember(ng, "Visible"); ng.Visible = false end
-     for _, d in ipairs(ng:GetDescendants()) do
-      if d:IsA("GuiObject") then remember(d, "Visible"); d.Visible = false end
-     end
-    end
-    local cp = bg and bg:FindFirstChild("Frame") and bg.Frame:FindFirstChild("SettingsMenu")
-    cp = cp and cp:FindFirstChild("Settings") and cp.Settings:FindFirstChild("SettingsPages")
-    cp = cp and cp:FindFirstChild("ControlPage")
-    local cf = cp and cp:FindFirstChild("NoclipEnabled")
-    if cf and cf:IsA("ValueBase") then remember(cf, "Value"); cf.Value = false end
+   for _, flag in ipairs(RS:GetChildren()) do
+    if flag.Name == "NoclipEnabled" and flag:IsA("BoolValue") and flag.Value then remember(flag, "Value"); flag.Value = false end
    end
   end)
+ end
+ local function stopNativeFlight()
+  pcall(function()
+   local mods = RS:FindFirstChild("Modules")
+   local m = mods and mods:FindFirstChild("Noclip")
+   if not m then return end
+   local game_nc = require(m)
+   if game_nc:getNoclipEnabled() then game_nc:disableNoclip() end
+  end)
+  local hum = lp.Character and lp.Character:FindFirstChildOfClass("Humanoid")
+  if hum then hum.EvaluateStateMachine = true; hum.PlatformStand = false end
  end
  local function restoreNative()
   for inst, props in pairs(savedNative) do
@@ -7800,6 +7816,7 @@ local ok, err = pcall(function()
  local function startNoclip()
   stopNoclip()
   hideNative()
+  stopNativeFlight()
   NC.flying = true
   local char = lp.Character
   local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -8006,6 +8023,7 @@ local ok, err = pcall(function()
   NC.enabled = (v == true)
   if NC.enabled then
    hideNative()
+   stopNativeFlight()
   else
    stopNoclip()
    restoreNative()
@@ -8933,40 +8951,63 @@ function PAT_Clone.applyCfg(ubs, inst, cfg)
  end
  return bad
 end
-function PAT_Clone.claim(name, pos, ctx)
- local root = workspace:FindFirstChild("BuildModel") or workspace:FindFirstChild("LoadedMap") or workspace
- local function scan(list)
-  for _, ch in ipairs(list) do
-   if ch.Name == name and ch:IsA("Model") and not ctx.claimed[ch] and not ctx.sources[ch] then
-    if (PAT_Clone.refCF(ch, name).Position - pos).Magnitude < 8 then ctx.claimed[ch] = true; return ch end
+function PAT_Clone.listen(name)
+ local L = { found = {} }
+ L.conn = workspace.DescendantAdded:Connect(function(o)
+  if o.Name == name and o:IsA("Model") and not (o.Parent and o.Parent.Name == name and o.Parent:IsA("Model")) then
+   L.found[#L.found + 1] = o
+  end
+ end)
+ return L
+end
+function PAT_Clone.claim(L, name, spots, ret, ctx, timeout)
+ local t0 = tick()
+ repeat
+  if typeof(ret) == "Instance" and ret.Parent then ctx.claimed[ret] = true; return ret end
+  for _, ch in ipairs(L.found) do
+   if ch.Parent and not ctx.claimed[ch] and not ctx.sources[ch] then
+    local at = PAT_Clone.refCF(ch, name).Position
+    for _, spot in ipairs(spots) do
+     if (at - spot).Magnitude < 8 then ctx.claimed[ch] = true; return ch end
+    end
    end
   end
-  return nil
- end
- local t0 = tick()
- while tick() - t0 < 3 do
-  local f = scan(root:GetChildren())
-  if f then return f end
   task.wait(0.05)
- end
- return scan(root:GetDescendants())
+ until tick() - t0 >= timeout
+ return nil
+end
+function PAT_Clone.invokePlace(remote, tpl, cf, color, mat)
+ local co = coroutine.running()
+ local skip = PAT_PO and PAT_PO.skip
+ local before = skip and skip[co]
+ if skip then skip[co] = true end
+ local ok, ret = pcall(function() return PAT_Place(remote, tpl, cf, color, mat) end)
+ if skip then skip[co] = before end
+ return ok, ret
 end
 function PAT_Clone.place(spec, targetCF, ctx)
- for attempt = 1, 2 do
-  local spawnCF = targetCF + Vector3.new(math.random(100, 500), 100 + (attempt - 1) * 300, math.random(100, 500))
-  local ok, ret = pcall(function() return ctx.place:InvokeServer(spec.tpl, spawnCF, spec.color, spec.material) end)
+ local L = PAT_Clone.listen(spec.name)
+ local spots, inst, spawnCF = {}, nil, nil
+ for attempt = 1, 3 do
+  local cf = targetCF + Vector3.new(math.random(-40, 40), 150 + (attempt - 1) * 200 + math.random(0, 80), math.random(-40, 40))
+  spots[#spots + 1] = cf.Position
+  local ok, ret = PAT_Clone.invokePlace(ctx.place, spec.tpl, cf, spec.color, spec.material)
   if ok then
-   local inst = nil
-   if typeof(ret) == "Instance" and ret.Parent then
-    inst = ret; ctx.claimed[ret] = true
-   else
-    inst = PAT_Clone.claim(spec.name, spawnCF.Position, ctx)
+   inst = PAT_Clone.claim(L, spec.name, spots, ret, ctx, ret == false and 0.3 or 6)
+  end
+  if inst then
+   local at, best = PAT_Clone.refCF(inst, spec.name).Position, math.huge
+   spawnCF = cf
+   for _, spot in ipairs(spots) do
+    local d = (at - spot).Magnitude
+    if d < best then best = d; spawnCF = targetCF + (spot - targetCF.Position) end
    end
-   return inst, spawnCF
+   break
   end
   task.wait(0.3)
  end
- return nil, nil
+ L.conn:Disconnect()
+ return inst, spawnCF
 end
 function PAT_Clone.finish(inst, spec, targetCF, spawnCF, ctx)
  if inst:IsA("Model") then
@@ -9450,50 +9491,72 @@ end); if not okK then warn("[PAT] ctrl button: " .. tostring(errK)) end end
 
 do local okPO, errPO = pcall(function()
  PAT_PO.skip = PAT_PO.skip or {}
- PAT_PO.lines = PAT_PO.lines or {}
- local function dbg(t)
-  PAT_PO.lines[#PAT_PO.lines + 1] = string.format("[%.2f] %s", os.clock(), t)
-  if #PAT_PO.lines > 200 then table.remove(PAT_PO.lines, 1) end
-  pcall(function() writefile("PiggyPlaceDebug.txt", table.concat(PAT_PO.lines, "\n")) end)
+ PAT_PO.busy = {}
+ PAT_PO.dbg = nil
+ PAT_PO.lines = nil
+ local function sound(inst)
+  local part = inst:IsA("BasePart") and inst or inst:FindFirstChildWhichIsA("BasePart", true)
+  if not part then return end
+  local snd = Instance.new("Sound")
+  snd.Name = "PAT_PlaceSound"
+  snd.SoundId = "rbxassetid://3011723665"
+  snd.PlaybackSpeed = 1.25
+  snd.Volume = 0.5
+  snd.RollOffMaxDistance = 10000
+  snd.RollOffMinDistance = 10
+  snd.Parent = part
+  snd:Play()
+  game:GetService("Debris"):AddItem(snd, 5)
  end
- PAT_PO.dbg = dbg
+ local function blinkHandles()
+  local mode = currentMode
+  if isDragging or not targetPart or not (mode == "move" or mode == "rotate") then return end
+  clearH(false)
+  task.wait(0.05)
+  if currentMode ~= mode or not targetPart then return end
+  if mode == "rotate" then activateRotate() else activateMove() end
+ end
+ PAT_PO.own = PAT_PO.own or {}
  function PAT_PO.run(remote, block, cf, color, mat)
+  if PAT_PO.own[PAT_PosKey(cf.Position)] then return end
+  local now = os.clock()
+  if not PAT_PO.since or now - PAT_PO.since > 2 then PAT_PO.since, PAT_PO.count = now, 0 end
+  PAT_PO.count = PAT_PO.count + 1
+  if PAT_PO.count > 25 then
+   if PAT_PO.on then PAT_PO.on = false; pcall(showToast, "Place over blocks stopped: too many calls", colorEliminarCard) end
+   return
+  end
+  local key = block.Name .. tostring(cf)
+  if PAT_PO.busy[key] then return end
+  PAT_PO.busy[key] = true
   local co = coroutine.running()
   PAT_PO.skip[co] = true
-  dbg("RUN block=" .. tostring(block.Name) .. " target=" .. tostring(cf.Position))
+  local L
   local ok0, err0 = pcall(function()
    local functions = getFunctions()
    local move = functions and functions:FindFirstChild("CommitMove")
-   dbg("CommitMove remote: " .. tostring(move))
-   local ctx = { claimed = {}, sources = {} }
-   for attempt = 1, 2 do
-    local spawnCF = cf + Vector3.new(math.random(100, 500), 100 + (attempt - 1) * 300, math.random(100, 500))
-    local ok, ret = pcall(function() return remote:InvokeServer(block, spawnCF, color, mat) end)
-    dbg("place attempt " .. attempt .. " ok=" .. tostring(ok) .. " ret=" .. typeof(ret) .. ":" .. tostring(ret))
-    if ok then
-     local inst = (typeof(ret) == "Instance" and ret.Parent) and ret or PAT_Clone.claim(block.Name, spawnCF.Position, ctx)
-     dbg("claimed block: " .. tostring(inst))
-     if inst and move then
-      local function atTarget()
-       local okp, pv = pcall(PAT_Clone.refCF, inst, block.Name)
-       return okp and pv and (pv.Position - cf.Position).Magnitude <= 0.2
-      end
-      for i = 1, 3 do
-       local okm, rm = pcall(function() return move:InvokeServer(inst, cf) end)
-       dbg("move " .. i .. " ok=" .. tostring(okm) .. " ret=" .. typeof(rm) .. ":" .. tostring(rm))
-       local t0 = tick()
-       while not atTarget() and tick() - t0 < 0.6 do task.wait(0.03) end
-       dbg("after move " .. i .. ": exists=" .. tostring(inst.Parent ~= nil) .. " atTarget=" .. tostring(atTarget()))
-       if atTarget() then break end
-      end
-     end
-     break
-    end
-    task.wait(0.3)
+   local ctx = { place = remote, claimed = {}, sources = {} }
+   local spec = { name = block.Name, tpl = block, color = color, material = mat }
+   local inst = PAT_Clone.place(spec, cf, ctx)
+   if not (inst and move) then return end
+   local function atTarget()
+    local okp, pv = pcall(PAT_Clone.refCF, inst, block.Name)
+    return okp and pv and (pv.Position - cf.Position).Magnitude <= 0.2
+   end
+   for _ = 1, 3 do
+    pcall(function() move:InvokeServer(inst, cf) end)
+    local t0 = tick()
+    while not atTarget() and tick() - t0 < 1.5 do task.wait(0.03) end
+    if atTarget() then break end
+   end
+   if atTarget() then
+    pcall(sound, inst)
+    pcall(blinkHandles)
    end
   end)
-  if not ok0 then dbg("ERROR " .. tostring(err0)) end
+  if not ok0 then warn("[PAT] place over blocks: " .. tostring(err0)) end
   PAT_PO.skip[co] = nil
+  PAT_PO.busy[key] = nil
  end
  local genv = (getgenv and getgenv()) or _G
  if hookmetamethod and getnamecallmethod and not genv.PAT_PO_HOOK then
@@ -9505,20 +9568,13 @@ do local okPO, errPO = pcall(function()
     local isMine = checkcaller and checkcaller()
     local block, cf, color, mat = ...
     if not isMine and typeof(block) == "Instance" and typeof(cf) == "CFrame" then
-     local fromPlacement, who = block.Name ~= "MoveToReference", block.Name
-     if c.dbg then c.dbg("hook: PlaceBlock from " .. who .. " bypass=" .. tostring(fromPlacement)) end
-     if fromPlacement and c.run then task.spawn(c.run, self, block, cf, color, mat); return nil end
-    elseif c.dbg then
-     c.dbg("hook: PlaceBlock passed through (mine=" .. tostring(isMine) .. ")")
+     if block.Name ~= "MoveToReference" and c.run and not (c.own and c.own[PAT_PosKey(cf.Position)]) then task.spawn(c.run, self, block, cf, color, mat); return nil end
     end
    end
    return old(self, ...)
   end
   old = hookmetamethod(game, "__namecall", newcclosure and newcclosure(fn) or fn)
   genv.PAT_PO_HOOK = true
-  dbg("hook installed")
- elseif not (hookmetamethod and getnamecallmethod) then
-  dbg("hookmetamethod unavailable")
  end
 end); if not okPO then warn("[PAT] place over blocks: " .. tostring(errPO)) end end
 
@@ -10764,7 +10820,7 @@ function confirmTextBuild()
      pcall(function()
       local tempCF=b.cf+Vector3.new(math.random(100,500),100,math.random(100,500))
       local bc=b.bn and BrickColor.new(b.bn) or selectedTextBrickColor
-      local ok,newBlock=pcall(function() return placeFunc:InvokeServer(template,tempCF,bc,selectedTextMaterial) end)
+      local ok,newBlock=pcall(function() return PAT_Place(placeFunc,template,tempCF,bc,selectedTextMaterial) end)
       if ok and newBlock then
        invokeResize(newBlock,tempCF,b.size)
        pcall(function() moveFunc:InvokeServer(newBlock,b.cf) end)
@@ -13606,17 +13662,32 @@ local okNB, errNB = pcall(function()
   b.Parent = bar
   NB.bar, NB.rot = bar, b
   NB.layoutBar()
-  NB.hooks[#NB.hooks + 1] = b.Activated:Connect(function()
+  if not IS_TOUCH_DEVICE then
+   local k = Instance.new("TextLabel")
+   k.Name = "PAT_KeyHint"; k.Size = UDim2.fromOffset(20, 20)
+   k.AnchorPoint = Vector2.new(0.5, 1); k.Position = UDim2.new(0.5, 0, 0, -10)
+   k.BackgroundColor3 = Color3.fromRGB(225, 225, 225); k.BorderSizePixel = 0
+   k.Font = Enum.Font.Gotham; k.TextSize = 12; k.TextColor3 = Color3.fromRGB(40, 40, 40); k.Text = "7"
+   Instance.new("UICorner", k).CornerRadius = UDim.new(0, 4)
+   k.Parent = b
+  end
+  NB.hooks[#NB.hooks + 1] = b.Activated:Connect(NB.pickRotate)
+  NB.applyNativeUI()
+  NB.hookAux()
+  return true
+ end
+ function NB.pickRotate()
    playUISound()
    pcall(function() RS.Events.ShowHint:Fire("Selected rotate tool") end)
    NB.nativeMode(SELECT)
    NB.setTool("rotate"); NB.scheduleTitle()
    pcall(function() NB.bar.Visible = false end)
-  end)
-  NB.applyNativeUI()
-  NB.hookAux()
-  return true
  end
+ track(Services.UserInput.InputBegan:Connect(function(input)
+  if input.KeyCode ~= Enum.KeyCode.Seven and input.KeyCode ~= Enum.KeyCode.KeypadSeven then return end
+  if not NB.active() or Services.UserInput:GetFocusedTextBox() then return end
+  NB.pickRotate()
+ end))
  snapInput.FocusLost:Connect(function()
   if PAT_BG.active then
    local v = tonumber(snapInput.Text)
@@ -13969,6 +14040,21 @@ local okUP, errUP = pcall(function()
      cw = math.floor((innerW - (c - 1) * rg.cp.X.Offset - 4) / c)
      if cw >= 56 then break end
     end
+    local cols = 0
+    for _, c in ipairs({ 10, 8, 6 }) do
+     cols = c
+     if math.floor((innerW - (c - 1) * rg.cp.X.Offset - 4) / c) >= 56 then break end
+    end
+    if g.FillDirectionMaxCells ~= 0 then
+     if not rg.max then rg.max = g.FillDirectionMaxCells end
+     g.FillDirectionMaxCells = 0
+    end
+    if e.frame.Visible and g.AbsoluteCellCount.X > 0 and g.AbsoluteCellCount.X < cols then
+     local shown = 0
+     for _, btn in ipairs(sc:GetChildren()) do if btn:IsA("GuiButton") and btn.Visible then shown = shown + 1 end end
+     if shown >= cols then rg.trim = math.min(40, (rg.trim or 0) + 2) end
+    end
+    cw = cw - (rg.trim or 0)
     if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 and innerW > 0 and cw >= 40 then
      local cs = UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.3, cw / rg.cs.X.Offset))
      if g.CellSize ~= cs or g.HorizontalAlignment ~= Enum.HorizontalAlignment.Left then
@@ -14025,6 +14111,8 @@ local okUP, errUP = pcall(function()
    if g.Parent and r.acs then
     g.CellSize, g.CellPadding = r.cs, r.cp
     if r.ha then g.HorizontalAlignment = r.ha; r.ha = nil end
+    if r.max then g.FillDirectionMaxCells = r.max; r.max = nil end
+    r.trim = nil
     r.acs, r.acp = nil, nil
     local sc = g.Parent
     task.defer(function() task.wait(); if sc.Parent and g.Parent then sc.CanvasSize = UDim2.fromOffset(0, g.AbsoluteContentSize.Y) end end)
