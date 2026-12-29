@@ -719,18 +719,15 @@ function isSelected(obj)
  return false
 end
 function syncFilter(target)
- if not target or not target.Parent then return end
- local container = target:IsA("Model") and target or target.Parent
- local currentCF = target:IsA("Model") and target:GetPivot() or target.CFrame
- local filter = container:FindFirstChild("MouseFilterPart")
- if filter and filter:IsA("BasePart") then
-  filter.CFrame = currentCF
-  if container:FindFirstChild("ColorPart") and target:IsA("BasePart") then filter.Size = target.Size end
- end
- local basePart = container:FindFirstChild("base")
- if basePart and basePart:IsA("BasePart") then
-  basePart.CFrame = currentCF
-  if container:FindFirstChild("ColorPart") and target:IsA("BasePart") then basePart.Size = target.Size end
+ if not target or not target.Parent or target:IsA("Model") then return end
+ local container = target.Parent
+ if not container:FindFirstChild("ColorPart") then return end
+ for _, name in ipairs({"MouseFilterPart", "base"}) do
+  local part = container:FindFirstChild(name)
+  if part and part ~= target and part:IsA("BasePart") then
+   part.Size = target.Size
+   part.CFrame = target.CFrame
+  end
  end
 end
 moveTimestamps = setmetatable({}, {__mode = "k"})
@@ -975,7 +972,7 @@ function PAT_CommitMany(list, mode)
  for _, obj in ipairs(items) do
   if obj and obj.Parent then
    local container = (obj.Name == "ColorPart" or obj.Name == "MouseFilterPart" or obj.Name == "base") and obj.Parent or obj
-   local cf = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+   local cf = container:GetPivot()
    lastCFs[container] = cf
    moveTimestamps[container] = tick()
    jobs[#jobs+1] = { container, cf, moveTimestamps[container] }
@@ -1010,7 +1007,7 @@ function forceUpdate(target, mode)
  if mode == "move" or mode == "rotate" then
   local commitMove = functions:FindFirstChild("CommitMove")
   if commitMove then
-   local expectedCF = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+   local expectedCF = container:GetPivot()
    local originalCF = lastCFs[container] or expectedCF
    lastCFs[container] = expectedCF
    pcall(function() commitMove:InvokeServer(container, expectedCF) end)
@@ -1019,7 +1016,7 @@ function forceUpdate(target, mode)
    task.spawn(function()
     local function stale() return moveTimestamps[container] ~= currentTimestamp or not container or not container.Parent end
     local function reached()
-     local a2 = (PAT_Clone and PAT_Clone.refCF(container)) or container:GetPivot()
+     local a2 = container:GetPivot()
      return (a2.Position - expectedCF.Position).Magnitude < 0.15
     end
     if (expectedCF.Position - originalCF.Position).Magnitude <= 0.1 then return end
@@ -13467,7 +13464,7 @@ local okNB, errNB = pcall(function()
  local _selectTarget = selectTarget
  local STEP = 74
  local ROT_ICON = "rbxassetid://74121272595572"
- local IC_BASE, IC_ACTIVE = Color3.new(1, 1, 1), Color3.new(1, 1, 1)
+ local IC_BASE, IC_ACTIVE = Color3.fromHex("FFEAEA"), Color3.fromHex("FFEAEA")
  local TITLES = { move = "Move", scale = "Resize", rotate = "Rotate" }
  local BM, SELECT, NONE, modeEvent
  do
@@ -13810,8 +13807,53 @@ local okNB, errNB = pcall(function()
    if not _selectTarget(c) then pcall(enterSelectMode) end
   end
  end
+ function NB.toolIcon()
+  local bb = NB.bbar or (NB.active() and NB.bottomBar())
+  if not (bb and bb.Parent) then return end
+  local names = { Select = true, None = true, Move = true, Resize = true, Build = true, Destroy = true, ColorFill = true, ColorPick = true }
+  local slot, native
+  for _, b in ipairs(bb:GetChildren()) do
+   if b:IsA("TextButton") then
+    for _, c in ipairs(b:GetChildren()) do
+     if c:IsA("GuiObject") and names[c.Name] then slot, native = b, c end
+    end
+   end
+  end
+  if NB.icon and (NB.icon.Parent ~= slot or NB.iconTool ~= NB.tool or not NB.active()) then
+   NB.icon:Destroy(); NB.icon = nil
+  end
+  if not slot then return end
+  local tool = NB.active() and NB.tool or nil
+  if tool and not NB.icon then
+   local src
+   if tool == "rotate" then
+    src = NB.rot and NB.rot:FindFirstChild("PAT_RotateIcon", true)
+   else
+    local bm = RS:FindFirstChild("BuildMode")
+    local res = bm and bm:FindFirstChild("Resources")
+    local set = res and res:FindFirstChild("BuildingModeIcon")
+    src = set and set:FindFirstChild(tool == "scale" and "Resize" or "Move")
+   end
+   if src then
+    local ic = src:Clone(); ic.Name = "PAT_ToolIcon"; trackInst(ic)
+    ic.Size = UDim2.fromScale(0.8, 0.8); ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5)
+    ic.Visible = true; ic.ZIndex = native.ZIndex
+    if tool == "rotate" then
+     ic.Size = UDim2.fromScale(1, 1); ic.ImageColor3 = IC_ACTIVE; ic.ImageTransparency = 0
+    elseif ic:IsA("ImageLabel") and native:IsA("ImageLabel") then
+     ic.ImageColor3 = native.ImageColor3; ic.ImageTransparency = native.ImageTransparency
+    end
+    ic.Parent = slot
+    ic.Destroying:Connect(function() for _, c in ipairs(slot:GetChildren()) do if c:IsA("GuiObject") and names[c.Name] then c.Visible = true end end end)
+    NB.icon, NB.iconTool = ic, tool
+   end
+  end
+  local show = NB.icon == nil
+  if native.Visible ~= show then native.Visible = show end
+ end
  function NB.refresh()
   NB.checkCandidate()
+  pcall(NB.toolIcon)
   if gridFrame then gridFrame.Visible = (not NB.active()) or NB.tool ~= nil or NB.build == true end
   if NB.rot and NB.rot.Parent then
    local ic = NB.rot:FindFirstChild("PAT_RotateIcon", true)
@@ -13953,7 +13995,7 @@ local okNB, errNB = pcall(function()
    ic.Name = "PAT_RotateIcon"; ic.Image = ROT_ICON
    ic.ImageRectOffset = Vector2.new(0, 0); ic.ImageRectSize = Vector2.new(0, 0); ic.ScaleType = Enum.ScaleType.Stretch
    ic.AnchorPoint = Vector2.new(0.5, 0.5); ic.Position = UDim2.fromScale(0.5, 0.5); ic.Size = UDim2.fromScale(1, 1)
-   ic.ImageColor3 = Color3.new(1, 1, 1); ic.ImageTransparency = 0; ic.BackgroundTransparency = 1; ic.ZIndex = 2
+   ic.ImageColor3 = IC_BASE; ic.ImageTransparency = 0; ic.BackgroundTransparency = 1; ic.ZIndex = 2
    for _, c in ipairs(ic:GetChildren()) do if c:IsA("UIGradient") then c:Destroy() end end
   end
   local bg = Instance.new("Frame"); bg.Name = "PAT_RotateBG"; bg.Size = UDim2.fromScale(1, 1); bg.Position = UDim2.new()
@@ -14000,6 +14042,7 @@ local okNB, errNB = pcall(function()
  end)
  if modeEvent then
   track(modeEvent.Event:Connect(function(name)
+   task.delay(0.05, function() pcall(NB.toolIcon) end)
    local wasBG = PAT_BG.active
    NB.build = false; PAT_BG.active = false
    if wasBG and name ~= "Build" then pcall(PAT_BG.apply, 4.5) end
@@ -14108,7 +14151,7 @@ local okNB, errNB = pcall(function()
   while NB.alive do
    if NB.on then
     if not (NB.bar and NB.bar.Parent and NB.rot and NB.rot.Parent) then pcall(NB.attach) end
-    pcall(NB.layoutBar); pcall(NB.hookAux); pcall(NB.updateAux); pcall(NB.checkCandidate)
+    pcall(NB.layoutBar); pcall(NB.hookAux); pcall(NB.updateAux); pcall(NB.checkCandidate); pcall(NB.toolIcon)
    end
    task.wait(1)
   end
@@ -14324,53 +14367,67 @@ local okUP, errUP = pcall(function()
   UP.put(o, r, UDim2.new(0, w, r.os.Y.Scale, r.os.Y.Offset), UDim2.new(0, l0 + ax * w, r.op.Y.Scale, r.op.Y.Offset))
   return w0
  end
+ local function setCells(sc, g, rg, cs)
+  if g.CellSize == cs and g.HorizontalAlignment == Enum.HorizontalAlignment.Left then return end
+  if not rg.ha then rg.ha = g.HorizontalAlignment end
+  g.HorizontalAlignment = Enum.HorizontalAlignment.Left
+  g.CellSize = cs
+  rg.acs, rg.acp = g.CellSize, g.CellPadding
+  task.defer(function()
+   task.wait()
+   if sc.Parent and g.Parent then sc.CanvasSize = UDim2.fromOffset(0, g.AbsoluteContentSize.Y) end
+  end)
+ end
  function UP.stretchInner(f, extra, origW)
   UP.stretched = true
   local k = UP.k()
   UP.dumpLayout(f)
+  local list, innerW = {}, nil
   for _, e in ipairs(categoryScrollers(f)) do
    local sc = e.scroller
    local fw0 = geoStretch(e.frame, origW, extra)
    geoStretch(sc, fw0, extra)
    local g = sc:FindFirstChildOfClass("UIGridLayout")
    if g then
-    local rg = UP.gsnap(g)
-    local win = sc.AbsoluteWindowSize.X
-    if win <= 0 then win = sc.AbsoluteSize.X - sc.ScrollBarThickness end
     local pad = sc:FindFirstChildOfClass("UIPadding")
-    local innerW = win / k - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
-    local cw = 0
-    for _, c in ipairs({ 10, 8, 6 }) do
-     cw = math.floor((innerW - (c - 1) * rg.cp.X.Offset - 4) / c)
-     if cw >= 56 then break end
+    local w = sc.AbsoluteSize.X / k - sc.ScrollBarThickness - (pad and (pad.PaddingLeft.Offset + pad.PaddingRight.Offset) or 0)
+    if w > 0 then
+     list[#list + 1] = { sc = sc, g = g }
+     innerW = math.min(innerW or w, w)
     end
-    local cols = 0
-    for _, c in ipairs({ 10, 8, 6 }) do
-     cols = c
-     if math.floor((innerW - (c - 1) * rg.cp.X.Offset - 4) / c) >= 56 then break end
-    end
-    if g.FillDirectionMaxCells ~= 0 then
-     if not rg.max then rg.max = g.FillDirectionMaxCells end
-     g.FillDirectionMaxCells = 0
-    end
-    if e.frame.Visible and g.AbsoluteCellCount.X > 0 and g.AbsoluteCellCount.X < cols then
-     local shown = 0
-     for _, btn in ipairs(sc:GetChildren()) do if btn:IsA("GuiButton") and btn.Visible then shown = shown + 1 end end
-     if shown >= cols then rg.trim = math.min(40, (rg.trim or 0) + 2) end
-    end
-    cw = cw - (rg.trim or 0)
-    if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 and innerW > 0 and cw >= 40 then
-     local cs = UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.3, cw / rg.cs.X.Offset))
-     if g.CellSize ~= cs or g.HorizontalAlignment ~= Enum.HorizontalAlignment.Left then
-      if not rg.ha then rg.ha = g.HorizontalAlignment end
-      g.HorizontalAlignment = Enum.HorizontalAlignment.Left
-      g.CellSize = cs
-      rg.acs, rg.acp = g.CellSize, g.CellPadding
-      task.defer(function()
-       task.wait()
-       if sc.Parent and g.Parent then sc.CanvasSize = UDim2.fromOffset(0, g.AbsoluteContentSize.Y) end
-      end)
-     end
+   end
+  end
+  if not innerW then return end
+  local counts = (UP.cells == "Small" and { 13, 11, 9 }) or (UP.cells == "Large" and { 8, 6, 5 }) or { 10, 8, 6 }
+  local minW = (UP.cells == "Small" and 48) or (UP.cells == "Large" and 72) or 56
+  for _, it in ipairs(list) do
+   local sc, g = it.sc, it.g
+   local rg = UP.gsnap(g)
+   local cw = 0
+   for _, c in ipairs(counts) do
+    cw = math.floor((innerW - (c - 1) * rg.cp.X.Offset - 8) / c)
+    if cw >= minW then break end
+   end
+   if g.FillDirectionMaxCells ~= 0 then
+    if not rg.max then rg.max = g.FillDirectionMaxCells end
+    g.FillDirectionMaxCells = 0
+   end
+   if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 and cw >= 40 then
+    setCells(sc, g, rg, UDim2.new(0, cw, rg.cs.Y.Scale, rg.cs.Y.Offset * math.min(1.6, cw / rg.cs.X.Offset)))
+   end
+  end
+ end
+ function UP.scaleCells(f)
+  local m = (UP.cells == "Small" and 0.8) or (UP.cells == "Large" and 1.3) or 1
+  if m == 1 then return end
+  for _, e in ipairs(categoryScrollers(f)) do
+   local sc = e.scroller
+   local g = sc:FindFirstChildOfClass("UIGridLayout")
+   if g then
+    local rg = UP.gsnap(g)
+    if rg.cs.X.Scale == 0 and rg.cs.X.Offset > 0 then
+     UP.stretched = true
+     setCells(sc, g, rg, UDim2.new(0, math.floor(rg.cs.X.Offset * m), rg.cs.Y.Scale, math.floor(rg.cs.Y.Offset * m)))
     end
    end
   end
@@ -14450,9 +14507,14 @@ local okUP, errUP = pcall(function()
    if math.abs(us.Scale - s) > 0.001 then us.Scale = s end
   elseif us then us:Destroy() end
   if wide and newW > origW then
+   UP.wasWide = true
    local okS, eS = pcall(UP.stretchInner, f, newW - origW, origW)
    if not okS and not UP.warned then UP.warned = true; warn("[PAT UIPlus] stretch failed: " .. tostring(eS)) end
-  else UP.unstretchInner() end
+  else
+   if UP.wasWide or UP.cellsApplied ~= UP.cells then UP.unstretchInner(); UP.wasWide = false end
+   UP.scaleCells(f)
+  end
+  UP.cellsApplied = UP.cells
  end
  function UP.placeSearch()
   local f, box = UP.picker, UP.box
@@ -14532,14 +14594,14 @@ local okUP, errUP = pcall(function()
    task.wait(0.25)
   end
  end)
- createToggle("bigger block picker (test)", true, function(v)
-  UP.bigPicker = v
-  if not v then UP.restorePicker() end
+ if PAT_Set.data["t:big block picker"] == nil then PAT_Set.data["t:big block picker"] = PAT_Set.data["t:bigger block picker (test)"] end
+ createToggle("big block picker", true, function(v)
+  UP.bigPicker, UP.wide = v, v
+  if not v then UP.restorePicker() else pcall(UP.fitPicker); pcall(UP.placeSearch) end
  end)
- createToggle("wide block picker layout, large screens (test)", true, function(v)
-  UP.wide = v
-  if not v then pcall(UP.unstretchInner) end
-  pcall(UP.fitPicker); pcall(UP.placeSearch)
+ createChoice("block picker cell size", { "Small", "Normal", "Large" }, "Normal", function(v)
+  UP.cells = v
+  if UP.bigPicker then pcall(UP.unstretchInner); pcall(UP.fitPicker) end
  end)
  createToggle("block search + jump buttons (test)", true, function(v)
   UP.search = v
