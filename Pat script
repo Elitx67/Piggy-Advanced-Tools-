@@ -1228,16 +1228,51 @@ function PAT_BG.find()
  PAT_BG.list, PAT_BG.places, PAT_BG.at = logic, places, os.clock()
  return logic, places
 end
+function PAT_BG.write(v)
+ local logic, places = PAT_BG.list or {}, PAT_BG.places or {}
+ for _, o in ipairs(logic) do pcall(function() if o.GridUnit ~= v then o.GridUnit = v end end) end
+ for _, o in ipairs(places) do
+  pcall(function()
+   if o.gridUnit ~= v or o.gridSize.X ~= v then
+    o.gridUnit = v; o.gridSize = Vector3.new(v, v, v); o.GridSize = Vector3.new(v, v, v)
+   end
+  end)
+ end
+ return #logic > 0 or #places > 0
+end
 function PAT_BG.apply(v)
  PAT_BG.cur = v
- local logic, places = PAT_BG.find()
- if #logic == 0 then
-  if not PAT_BG.warned then PAT_BG.warned = true; warn("[PAT] placement grid unavailable in this game version") end
-  return false
+ PAT_BG.find()
+ local done = PAT_BG.write(v)
+ if not done and not PAT_BG.warned then PAT_BG.warned = true; warn("[PAT] placement grid not found yet") end
+ return done
+end
+function PAT_BG.live()
+ for _, o in ipairs(PAT_BG.places or {}) do
+  local ok, yes = pcall(function() local d = o.Block_Display; return d ~= nil and d.Parent ~= nil end)
+  if ok and yes then return true end
  end
- for _, o in ipairs(logic) do pcall(function() o.GridUnit = v end) end
- for _, o in ipairs(places) do pcall(function() o.gridUnit = v; o.gridSize = Vector3.new(v, v, v); o.GridSize = Vector3.new(v, v, v) end) end
- return true
+ return false
+end
+function PAT_BG.keep()
+ if not PAT_BG.active then PAT_BG.misses = 0; return end
+ if PAT_BG.live() then
+  PAT_BG.misses = 0
+ elseif (PAT_BG.misses or 0) < 3 and os.clock() - (PAT_BG.tried or -10) > 3 then
+  PAT_BG.misses = (PAT_BG.misses or 0) + 1
+  PAT_BG.at = -100
+  PAT_BG.find()
+ end
+ PAT_BG.write(PAT_BG.cur)
+end
+do
+ local last = 0
+ track(Services.Run.Heartbeat:Connect(function()
+  if os.clock() - last < 0.25 then return end
+  last = os.clock()
+  PAT_BG.keep()
+ end))
+ track(lp.CharacterAdded:Connect(function() PAT_BG.at = -100; PAT_BG.tried = -10; PAT_BG.misses = 0 end))
 end
 if type(PAT_Set.data.snap) == "table" then
  for _, k in ipairs({"move", "rotate", "scale", "build"}) do
@@ -1255,6 +1290,7 @@ outlineThickness = 0.015
 useAdvancedRotate = true
 USE_NEW_ROTATE_DRAGGER = true
 PBMC_ROTATE_STYLE = false
+PAT_STUDIO_ROTATE = false
 rotateDraggerNew = nil
 currentAxis = nil
 startPivot = nil
@@ -2324,6 +2360,259 @@ do
  PBMC_RotateDragger = PB
 end
 do
+ local PR = {}
+ PR.__index = PR
+ setmetatable(PR, BaseAdornment)
+ local TWO_PI = math.pi * 2
+ local SEG, HITS = 10, 7
+ local BASE = {
+  X = CFrame.fromMatrix(Vector3.zero, Vector3.new(0, 1, 0), Vector3.new(0, 0, 1), Vector3.new(1, 0, 0)),
+  Y = CFrame.fromMatrix(Vector3.zero, Vector3.new(0, 0, 1), Vector3.new(1, 0, 0), Vector3.new(0, 1, 0)),
+  Z = CFrame.fromMatrix(Vector3.zero, Vector3.new(1, 0, 0), Vector3.new(0, 1, 0), Vector3.new(0, 0, 1)),
+ }
+ local FACE = { X = Enum.NormalId.Right, Y = Enum.NormalId.Top, Z = Enum.NormalId.Back }
+ local function getInfo(a)
+  if a:IsA("BasePart") then return a.CFrame, a.Size end
+  return a:GetBoundingBox()
+ end
+ local function colorOf(an)
+  if handleColorPalette == "Roblox Studio" then return getArrowColor(FACE[an]) end
+  return toolColors.rotate
+ end
+ local function onArc(base, R, a)
+  return base:PointToWorldSpace(Vector3.new(math.cos(a), math.sin(a), 0) * R)
+ end
+ local function tangent(base, a)
+  return base:VectorToWorldSpace(Vector3.new(-math.sin(a), math.cos(a), 0))
+ end
+ local function look(p, dir)
+  local up = math.abs(dir.Y) > 0.99 and Vector3.new(1, 0, 0) or Vector3.new(0, 1, 0)
+  return CFrame.lookAt(p, p + dir, up)
+ end
+ local function show(arc, v)
+  for _, h in ipairs(arc.segs) do h.Visible = v end
+  for _, h in ipairs(arc.cones) do h.Visible = v end
+  for _, h in ipairs(arc.hits) do h.Visible = v end
+ end
+ function PR:_render()
+  local ad = self._Adornee
+  local okI, cf, size
+  if ad and ad.Parent and self.Visible ~= false then okI, cf, size = pcall(getInfo, ad) end
+  if not okI then
+   if self._drag then self:_endDrag() end
+   if self._shown then
+    self._shown = false
+    for _, arc in ipairs(self._arcs) do show(arc, false) end
+   end
+   return
+  end
+  self._shown = true
+  local cam = workspace.CurrentCamera
+  local camPos = cam.CFrame.Position
+  local sinFov = math.sin(math.rad(cam.FieldOfView))
+  local idle = v_u_14.None.Scale
+  local k = sinFov * (camPos - cf.Position).Magnitude * 0.05
+  local R = math.max(size.Magnitude * 0.5 + k * idle * 3, k * idle * 12)
+  local drag = self._drag
+  if drag then R = drag.R end
+  self._R = R
+  for _, arc in ipairs(self._arcs) do
+   local base = cf * BASE[arc.axis]
+   local v = sinFov * (camPos - onArc(base, R, arc.mid)).Magnitude * 0.05
+   local active = drag and drag.arc == arc
+   local state = v_u_14.None
+   if active then state = v_u_14.Dragging
+   elseif not drag and arc.hover > 0 then state = v_u_14.Hovering end
+   local s = state.Scale
+   local half = math.clamp(v * idle * 6 / R, math.rad(24), math.rad(44)) * 0.5
+   local coneR = s * v * 0.9
+   local coneH = coneR * 3
+   local shaftR = s * v * 0.5
+   if drag and not active then shaftR = shaftR * 0.4 end
+   local color = colorOf(arc.axis)
+   local step = half * 2 / SEG
+   local chord = 2 * R * math.sin(step / 2)
+   for i, h in ipairs(arc.segs) do
+    local a = arc.mid - half + (i - 0.5) * step
+    h.Radius = shaftR; h.Height = chord
+    h.CFrame = look(onArc(base, R, a), tangent(base, a))
+    h.Color3 = color; h.Transparency = state.Transparency; h.Visible = true
+   end
+   for i, h in ipairs(arc.cones) do
+    local side = i == 1 and -1 or 1
+    local a = arc.mid + side * half
+    h.Radius = coneR; h.Height = coneH
+    h.CFrame = look(onArc(base, R, a), tangent(base, a) * side)
+    h.Color3 = color; h.Transparency = state.Transparency
+    h.Visible = not drag or active
+   end
+   local reach = half + coneH * 0.6 / R
+   for i, h in ipairs(arc.hits) do
+    local a = arc.mid - reach + (i - 1) * (reach * 2 / (HITS - 1))
+    h.Radius = math.max(coneR * 1.1, shaftR * 2)
+    h.CFrame = CFrame.new(onArc(base, R, a))
+    h.Visible = not drag
+   end
+  end
+ end
+ function PR:_angle(st)
+  local cam = workspace.CurrentCamera
+  local m = Services.UserInput:GetMouseLocation()
+  if st.screenDir then
+   return (m - st.m0):Dot(st.screenDir) / st.pixels
+  end
+  local ray = cam:ViewportPointToRay(m.X, m.Y)
+  local n, o = st.base.ZVector, st.base.Position
+  local denom = n:Dot(ray.Direction)
+  if math.abs(denom) < 0.02 then return nil end
+  local t = n:Dot(o - ray.Origin) / denom
+  if t < 0 then return nil end
+  local p = st.base:PointToObjectSpace(ray.Origin + ray.Direction * t)
+  return math.atan2(p.Y, p.X)
+ end
+ function PR:_beginDrag(arc)
+  if self._drag or not self._Adornee then return end
+  local okI, cf = pcall(getInfo, self._Adornee)
+  if not okI then return end
+  local cam = workspace.CurrentCamera
+  local st = { arc = arc, axis = arc.axis, enum = Enum.Axis[arc.axis], base = cf * BASE[arc.axis], R = self._R, acc = 0 }
+  local view = (st.base.Position - cam.CFrame.Position).Unit
+  if math.abs(st.base.ZVector:Dot(view)) < 0.3 then
+   local p = onArc(st.base, st.R, arc.mid)
+   local a = cam:WorldToViewportPoint(p)
+   local b = cam:WorldToViewportPoint(p + tangent(st.base, arc.mid))
+   local d = Vector2.new(b.X - a.X, b.Y - a.Y)
+   if d.Magnitude < 0.01 then return end
+   st.screenDir = d.Unit
+   st.pixels = math.max(d.Magnitude * st.R, 40)
+   st.m0 = Services.UserInput:GetMouseLocation()
+  end
+  local a0 = self:_angle(st)
+  if not a0 then return end
+  st.prev = a0
+  self._drag = st
+  self.IsDragging = true
+  for _, x in ipairs(self._arcs) do x.hover = 0 end
+  self._evDown:Fire(Vector3.FromAxis(st.enum))
+  self._DragConn = Services.UserInput.InputChanged:Connect(function(input)
+   local t = input.UserInputType
+   if t == Enum.UserInputType.MouseMovement or t == Enum.UserInputType.Touch then self:_dragStep() end
+  end)
+ end
+ function PR:_dragStep()
+  local st = self._drag
+  if not st then return end
+  local a = self:_angle(st)
+  if not a then return end
+  local d = a - st.prev
+  if not st.screenDir then d = (d + math.pi) % TWO_PI - math.pi end
+  st.prev = a
+  local acc = st.acc + d
+  acc = math.sign(acc) * (math.abs(acc) % TWO_PI)
+  st.acc = acc
+  self._evDrag:Fire(st.enum, acc)
+ end
+ function PR:_endDrag()
+  local st = self._drag
+  if not st then return end
+  self._drag = nil
+  self.IsDragging = false
+  if self._DragConn then self._DragConn:Disconnect(); self._DragConn = nil end
+  self._evUp:Fire(Vector3.FromAxis(st.enum))
+ end
+ function PR.new(faces)
+  local self = BaseAdornment.new()
+  setmetatable(self, PR)
+  local evDown, evDrag, evUp = Instance.new("BindableEvent"), Instance.new("BindableEvent"), Instance.new("BindableEvent")
+  self._Bindables = { evDown, evDrag, evUp }
+  self._evDown, self._evDrag, self._evUp = evDown, evDrag, evUp
+  self.MouseButton1Down, self.MouseDrag, self.MouseButton1Up = evDown.Event, evDrag.Event, evUp.Event
+  self.IsDragging = false
+  self.Visible = true
+  self.Faces = faces
+  self._arcs, self._Connections = {}, {}
+  self._R, self._shown = 0, false
+  local function make(class, arc, z)
+   local h = Instance.new(class)
+   h.Adornee = workspace.Terrain; h.AlwaysOnTop = true; h.ZIndex = z; h.Visible = false
+   h.Parent = self._Instance
+   h.MouseEnter:Connect(function() if not self._drag and self._Adornee then arc.hover = arc.hover + 1 end end)
+   h.MouseLeave:Connect(function() arc.hover = math.max(0, arc.hover - 1) end)
+   h.MouseButton1Down:Connect(function() self:_beginDrag(arc) end)
+   table.insert(self._Handles, h)
+   return h
+  end
+  for _, axis in ipairs(faces) do
+   for _, mid in ipairs({ math.pi / 4, math.pi * 5 / 4 }) do
+    local arc = { axis = axis.Name, mid = mid, hover = 0, segs = {}, cones = {}, hits = {} }
+    for i = 1, SEG do arc.segs[i] = make("CylinderHandleAdornment", arc, 0) end
+    for i = 1, 2 do arc.cones[i] = make("ConeHandleAdornment", arc, 1) end
+    for i = 1, HITS do
+     arc.hits[i] = make("SphereHandleAdornment", arc, 0)
+     arc.hits[i].Transparency = 1
+    end
+    table.insert(self._arcs, arc)
+   end
+  end
+  table.insert(self._Connections, track(Services.UserInput.InputEnded:Connect(function(input)
+   if self._drag and (input.UserInputType == Enum.UserInputType.MouseButton1
+    or input.UserInputType == Enum.UserInputType.Touch or input.KeyCode == Enum.KeyCode.ButtonR2) then
+    self:_endDrag()
+   end
+  end)))
+  table.insert(self._Connections, track(Services.Run.RenderStepped:Connect(function() self:_render() end)))
+  return self
+ end
+ function PR:SetVisible(v)
+  self.Visible = v
+ end
+ function PR:SetAdornee(p)
+  assert(p == nil or (typeof(p) == "Instance" and p:IsA("PVInstance")), "Adornee must be a PVInstance or nil")
+  self._Adornee = p
+  if p == nil and self._drag then self:_endDrag() end
+ end
+ function PR:Destroy()
+  if self._drag then pcall(function() self:_endDrag() end) end
+  for _, c in ipairs(self._Connections) do pcall(function() c:Disconnect() end) end
+  if self._DragConn then pcall(function() self._DragConn:Disconnect() end); self._DragConn = nil end
+  BaseAdornment.Destroy(self)
+  for _, b in ipairs(self._Bindables) do pcall(function() b:Destroy() end) end
+ end
+ PAT_PiggyRotate = PR
+end
+function PAT_RotateClass()
+ if PBMC_ROTATE_STYLE and PBMC_RotateDragger then return PBMC_RotateDragger end
+ if PAT_STUDIO_ROTATE then return RotateDraggerV2 end
+ return PAT_PiggyRotate
+end
+function PAT_NewRotate(faces)
+ local w = {}
+ local evDown, evDrag, evUp = Instance.new("BindableEvent"), Instance.new("BindableEvent"), Instance.new("BindableEvent")
+ w.MouseButton1Down, w.MouseDrag, w.MouseButton1Up = evDown.Event, evDrag.Event, evUp.Event
+ local inner, style, parent, adornee
+ local function build()
+  if inner then pcall(function() inner:Destroy() end) end
+  style = PAT_RotateClass()
+  inner = style.new(faces)
+  inner.MouseButton1Down:Connect(function(...) evDown:Fire(...) end)
+  inner.MouseDrag:Connect(function(...) evDrag:Fire(...) end)
+  inner.MouseButton1Up:Connect(function(...) evUp:Fire(...) end)
+  if parent then inner:SetParent(parent) end
+ end
+ function w:SetParent(p) parent = p; inner:SetParent(p) end
+ function w:SetAdornee(p)
+  adornee = p
+  if style ~= PAT_RotateClass() then build() end
+  inner:SetAdornee(adornee)
+ end
+ function w:Destroy()
+  pcall(function() inner:Destroy() end)
+  evDown:Destroy(); evDrag:Destroy(); evUp:Destroy()
+ end
+ build()
+ return w
+end
+do
  local function onRotateDraggerDown()
   if not targetPart or not USE_NEW_ROTATE_DRAGGER or currentMode~="rotate" or isDragging then return end
   lastHandleDownTick = tick()
@@ -2364,7 +2653,7 @@ do
    rotateDraggerNew = nil
   end
   if not rotateDraggerNew then
-   local cls = (PBMC_ROTATE_STYLE and PBMC_RotateDragger) or RotateDraggerV2
+   local cls = PAT_RotateClass()
    local d = cls.new(Enum.Axis:GetEnumItems())
    d:SetParent(VisualFolder)
    d.MouseButton1Down:Connect(onRotateDraggerDown)
@@ -3215,7 +3504,7 @@ do
    G.model:PivotTo(G._start + dirWorld * snap)
   end)
   G.moveD.MouseButton1Up:Connect(function() G._start = nil; unlockCamera() end)
-  G.rotD = RotateDraggerV2.new(Enum.Axis:GetEnumItems())
+  G.rotD = PAT_NewRotate(Enum.Axis:GetEnumItems())
   G.rotD:SetParent(VisualFolder)
   G.rotD.MouseButton1Down:Connect(function()
    if not G.model or not G.model.Parent then return end
@@ -5114,7 +5403,7 @@ local ok, err = pcall(function()
    moveD.MouseButton1Up:Connect(function() dragStart = nil; unlockCamera() end)
   end
   if not rotD then
-   rotD = RotateDraggerV2.new(Enum.Axis:GetEnumItems())
+   rotD = PAT_NewRotate(Enum.Axis:GetEnumItems())
    rotD:SetParent(VisualFolder)
    rotD.MouseButton1Down:Connect(function()
     lastHandleDownTick = tick(); lockCamera()
@@ -8526,7 +8815,8 @@ end)
 if not ok then warn("[PAT Remote] " .. tostring(err)) end
 end
 createToggle("place without preview",false,function(v) end)
-createToggle("fly noclip",false,function(v) if PAT_NC and PAT_NC.setEnabled then PAT_NC.setEnabled(v) end end)
+if PAT_Set.data["t:custom fly noclip"] == nil then PAT_Set.data["t:custom fly noclip"] = PAT_Set.data["t:fly noclip"] end
+createToggle("custom fly noclip",false,function(v) if PAT_NC and PAT_NC.setEnabled then PAT_NC.setEnabled(v) end end)
 local function createNumberSetting(txt, get, set)
  local card=Instance.new("Frame",scroll); card.Size=UDim2.new(0.95,0,0,IS_MOBILE and 64 or 54); card.BackgroundColor3=colorRow; Instance.new("UICorner",card).CornerRadius=UDim.new(0,10)
  local lab=Instance.new("TextLabel",card); lab.Size=UDim2.new(0.58,-12,1,0); lab.Position=UDim2.new(0,12,0,0); lab.BackgroundTransparency=1; lab.Font=Enum.Font.GothamBold; lab.Text=txt; lab.TextColor3=TEXT_COLOR; lab.TextSize=IS_MOBILE and 15 or 14; lab.TextXAlignment=Enum.TextXAlignment.Left; lab.TextWrapped=true
@@ -8547,12 +8837,26 @@ createToggle("resize modes panel (fixed face / factor)",true,function(v) PAT_RSP
 createToggle("place over other blocks (bypass overlap check)",true,function(v) PAT_PO.on=v end)
 createToggle("light color picker (RGB panels)",true,function(v) PAT_LIGHTPICK_ON=v; if PAT_LIGHTPICK and PAT_LIGHTPICK.setOn then PAT_LIGHTPICK.setOn(v) end end)
 createToggle("ctrl button (hide other links preview when linking)",true,function(v) PAT_CTRL.show=v; if PAT_CTRL.on then if v and PAT_CTRL.hideLinks then PAT_CTRL.hideLinks() elseif PAT_CTRL.showLinks then PAT_CTRL.showLinks() end end end)
-createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if PAT_PBMCCard then PAT_PBMCCard.Visible=v end; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
-PAT_PBMCCard = createToggle("Curly's game creator (pbmc) rotate handle",false,function(v)
- PBMC_ROTATE_STYLE=v
- if rotateDraggerNew then pcall(function() rotateDraggerNew:Destroy() end); rotateDraggerNew=nil end
- if currentMode=="rotate" and targetPart then refreshActiveTool() end
-end)
+createToggle("custom rotate handle",useAdvancedRotate,function(v) useAdvancedRotate=v; if PAT_PBMCCard then PAT_PBMCCard.Visible=v end; if PAT_StudioRotCard then PAT_StudioRotCard.Visible=v end; if currentMode=="rotate" and targetPart then refreshActiveTool() end; PAT_RotatorV2:Update() end)
+do
+ local studioLabel, pbmcLabel = "roblox studio rotate handle", "Curly's game creator (pbmc) rotate handle"
+ local setStudio, setPbmc
+ local function rebuild()
+  if rotateDraggerNew then pcall(function() rotateDraggerNew:Destroy() end); rotateDraggerNew=nil end
+  if currentMode=="rotate" and targetPart then refreshActiveTool() end
+ end
+ PAT_StudioRotCard, setStudio = createToggle(studioLabel,false,function(v)
+  PAT_STUDIO_ROTATE=v
+  if v then PBMC_ROTATE_STYLE=false; if setPbmc then setPbmc(false) end; PAT_Set.set("t:"..pbmcLabel,false) end
+  rebuild()
+ end)
+ PAT_PBMCCard, setPbmc = createToggle(pbmcLabel,false,function(v)
+  PBMC_ROTATE_STYLE=v
+  if v then PAT_STUDIO_ROTATE=false; setStudio(false); PAT_Set.set("t:"..studioLabel,false) end
+  rebuild()
+ end)
+end
+PAT_StudioRotCard.Visible = useAdvancedRotate
 PAT_PBMCCard.Visible = useAdvancedRotate
 createToggle("show block name (with coordinates)",false,function(v) showBlockName=v end)
 createToggle("ui sound",uiSoundEnabled,function(v) uiSoundEnabled=v; uiSound.Volume=v and 0.7 or 0 end)
