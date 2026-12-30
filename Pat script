@@ -8978,7 +8978,7 @@ do
  if IS_MOBILE then
   tutorialText.Text="• Tap SELECT to pick a block.\n• MOVE / ROTATE / SCALE tools.\n• Drag arrows to move.\n• Drag spheres to resize.\n• Drag arcs to rotate.\n• Tap MIRROR (in scale) to mirror.\n• Tap the ALIGN icon to align multiple blocks.\n• Tap the BOX icon to toggle box-select mode.\n• DELETE (trash icon in the block editor, next to convert): deletes every selected block (asks first when there are 10 or more). Undo brings them back with settings and links.\n• CUSTOM SETTINGS tool (next to copy): tap blocks with it, then type any value in their settings (even ones the game refuses, like 0.5 or negatives) and confirm.\n• Resize-align icon: REDUPE window (offset / resize / rotation copies, arrays, handles, auto resize-align, wedge). Dock it, drag it or resize it.\n• Player list icon: kick, ban (kicked on every join) and builders."
  else
-  tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nX       = delete selected blocks\nH       = custom settings tool (unlock block settings)\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
+  tutorialText.Text="Ctrl+Z  = undo\nCtrl+Y  = redo\n1       = select\n2       = move\n3       = rotate\n4       = scale\nN       = negate mark mode\nDel     = clear selection\nEsc     = close panels\nBox-select icon = toggle box-select mode\nAlign icon = align multiple blocks\nX       = delete selected blocks\nH       = custom settings tool (unlock block settings)\nShift+P / Ctrl+P = free cam\nR       = Redupe window (copies, arrays, resize-align, wedge)\nCtrl+C  = copy selection\nCtrl+V  = paste at the cursor\nCtrl+D  = duplicate in place\nCtrl+Enter = create Redupe copies (window open)"
  end
  local guideCard=Instance.new("Frame",scroll); guideCard.Size=UDim2.new(0.95,0,0,IS_MOBILE and 260 or 240); guideCard.BackgroundColor3=toolColors.cards; Instance.new("UICorner",guideCard).CornerRadius=UDim.new(0,12)
  local guideTitle=Instance.new("TextLabel",guideCard); guideTitle.Size=UDim2.new(1,0,0,24); guideTitle.Position=UDim2.new(0,0,0,4); guideTitle.BackgroundTransparency=1; guideTitle.Text="quick guide"; guideTitle.TextColor3=TEXT_COLOR; guideTitle.Font=Enum.Font.GothamBold; guideTitle.TextSize=IS_MOBILE and 15 or 13
@@ -9848,6 +9848,277 @@ do local okK, errK = pcall(function()
  C.refresh = refresh
 end); if not okK then warn("[PAT] ctrl button: " .. tostring(errK)) end end
 
+
+do local okFC, errFC = pcall(function()
+ local UIS = Services.UserInput
+ local CAS = game:GetService("ContextActionService")
+ local RunS = game:GetService("RunService")
+ local StarterGui = game:GetService("StarterGui")
+ local FC = { on = false, speed = 24, conns = {}, hidden = false }
+ local W, H = IS_MOBILE and 62 or 60, 40
+
+ local function newButton(parent, text, w, h)
+  local b = Instance.new("TextButton", parent)
+  b.Size = UDim2.fromOffset(w, h); b.AutoButtonColor = false; b.BorderSizePixel = 0
+  b.Font = Enum.Font.GothamBold; b.TextColor3 = TEXT_COLOR; b.TextSize = 12; b.TextWrapped = true
+  b.Text = text; b.BackgroundColor3 = toolColors.cards
+  Instance.new("UICorner", b).CornerRadius = UDim.new(0, 10)
+  return b
+ end
+
+ local open = newButton(MainUI, "FREE\nCAM", W, H)
+ open.Name = "PAT_FreeCamBtn"; open.ZIndex = 20; trackInst(open)
+
+ local gui, catcher, pad, knob, controls, hint
+ local yaw, pitch, pos = 0, 0, Vector3.zero
+ local moveInput, moveStart, moveVec = nil, nil, Vector2.zero
+ local lookInput, lookLast = nil, nil
+ local upHeld, downHeld, lastTap = false, false, 0
+ local oldType, oldSubject, oldBehavior, anchored, gameControls
+ local disabledGuis = {}
+
+ local function showUI(v)
+  FC.hidden = not v
+  if controls then controls.Visible = v end
+  if not v then
+   pad.Visible = false
+   local pg = lp:FindFirstChild("PlayerGui")
+   if pg then
+    for _, g in ipairs(pg:GetChildren()) do
+     if g:IsA("ScreenGui") and g ~= gui and g.Enabled then disabledGuis[g] = true; g.Enabled = false end
+    end
+   end
+   pcall(function() StarterGui:SetCoreGuiEnabled(Enum.CoreGuiType.All, false) end)
+   pcall(function() StarterGui:SetCore("TopbarEnabled", false) end)
+  else
+   for g in pairs(disabledGuis) do pcall(function() g.Enabled = true end) end
+   disabledGuis = {}
+   for kind, was in pairs(FC.core or {}) do pcall(function() StarterGui:SetCoreGuiEnabled(kind, was) end) end
+   pcall(function() StarterGui:SetCore("TopbarEnabled", true) end)
+  end
+ end
+
+ local function stop()
+  if not FC.on then return end
+  FC.on = false
+  pcall(function() RunS:UnbindFromRenderStep("PAT_FreeCam") end)
+  for _, c in ipairs(FC.conns) do pcall(function() c:Disconnect() end) end
+  FC.conns = {}
+  if gui then
+   if FC.hidden then showUI(true) end
+   gui:Destroy(); gui = nil
+  end
+  local cam = workspace.CurrentCamera
+  cam.CameraType = oldType or Enum.CameraType.Custom
+  if oldSubject and oldSubject.Parent then cam.CameraSubject = oldSubject end
+  if oldBehavior then UIS.MouseBehavior = oldBehavior end
+  if anchored and anchored.part.Parent then anchored.part.Anchored = anchored.was end
+  anchored = nil
+  if gameControls then pcall(function() gameControls:Enable() end) end
+  moveInput, lookInput, moveVec, upHeld, downHeld = nil, nil, Vector2.zero, false, false
+ end
+
+ local function build()
+  gui = Instance.new("ScreenGui")
+  gui.Name = "PAT_FreeCam"; gui.ResetOnSpawn = false; gui.IgnoreGuiInset = true; gui.DisplayOrder = 1000
+  gui.Parent = lp:WaitForChild("PlayerGui"); trackInst(gui)
+
+  catcher = Instance.new("TextButton", gui)
+  catcher.Size = UDim2.fromScale(1, 1); catcher.BackgroundTransparency = 1; catcher.Text = ""
+  catcher.AutoButtonColor = false; catcher.ZIndex = 1
+
+  pad = Instance.new("Frame", gui)
+  pad.Size = UDim2.fromOffset(120, 120); pad.AnchorPoint = Vector2.new(0.5, 0.5)
+  pad.BackgroundColor3 = Color3.new(0, 0, 0); pad.BackgroundTransparency = 0.6; pad.ZIndex = 2; pad.Visible = false
+  Instance.new("UICorner", pad).CornerRadius = UDim.new(1, 0)
+  knob = Instance.new("Frame", pad)
+  knob.Size = UDim2.fromOffset(52, 52); knob.AnchorPoint = Vector2.new(0.5, 0.5); knob.Position = UDim2.fromScale(0.5, 0.5)
+  knob.BackgroundColor3 = Color3.new(1, 1, 1); knob.BackgroundTransparency = 0.3; knob.ZIndex = 3
+  Instance.new("UICorner", knob).CornerRadius = UDim.new(1, 0)
+
+  controls = Instance.new("Frame", gui)
+  controls.Size = UDim2.fromScale(1, 1); controls.BackgroundTransparency = 1; controls.ZIndex = 4
+  local function place(text, x, y, w, h)
+   local b = newButton(controls, text, w, h)
+   b.AnchorPoint = Vector2.new(1, 1); b.Position = UDim2.new(1, x, 1, y); b.ZIndex = 5
+   return b
+  end
+  local up = place("UP", -24, -186, 76, 64)
+  local down = place("DOWN", -24, -114, 76, 64)
+  local slower = place("SPEED -", -112, -114, 76, 40)
+  local faster = place("SPEED +", -112, -160, 76, 40)
+  local hide = place("HIDE UI", -24, -60, 76, 40)
+  local exit = place("EXIT", -112, -60, 76, 40)
+  hint = Instance.new("TextLabel", controls)
+  hint.AnchorPoint = Vector2.new(0.5, 1); hint.Position = UDim2.new(0.5, 0, 1, -12); hint.Size = UDim2.fromOffset(420, 20)
+  hint.BackgroundTransparency = 1; hint.Font = Enum.Font.Gotham; hint.TextSize = 13
+  hint.TextColor3 = Color3.new(1, 1, 1); hint.TextStrokeTransparency = 0.4; hint.ZIndex = 5
+
+  local function setHint()
+   hint.Text = UIS.TouchEnabled and ("left: move   right: look   speed " .. FC.speed)
+    or ("WASD move   E/Q up and down   drag to look   speed " .. FC.speed)
+  end
+  setHint()
+  FC.setSpeed = function(v) FC.speed = math.clamp(math.floor(v + 0.5), 2, 200); setHint() end
+
+  local function hold(b, set)
+   b.InputBegan:Connect(function(i)
+    if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+     set(true)
+     i.Changed:Connect(function() if i.UserInputState == Enum.UserInputState.End then set(false) end end)
+    end
+   end)
+   b.MouseLeave:Connect(function() set(false) end)
+  end
+  hold(up, function(v) upHeld = v end)
+  hold(down, function(v) downHeld = v end)
+  slower.Activated:Connect(function() FC.setSpeed(FC.speed / 1.5) end)
+  faster.Activated:Connect(function() FC.setSpeed(FC.speed * 1.5) end)
+  exit.Activated:Connect(function() playUISound(); stop() end)
+  hide.Activated:Connect(function() showUI(false) end)
+
+  catcher.InputBegan:Connect(function(i)
+   local t = i.UserInputType
+   if t ~= Enum.UserInputType.Touch and t ~= Enum.UserInputType.MouseButton1 and t ~= Enum.UserInputType.MouseButton2 then return end
+   if FC.hidden then
+    if os.clock() - lastTap < 0.35 then showUI(true) end
+    lastTap = os.clock()
+   end
+   local p = Vector2.new(i.Position.X, i.Position.Y)
+   if t == Enum.UserInputType.Touch and p.X < catcher.AbsoluteSize.X * 0.4 and not moveInput then
+    moveInput, moveStart = i, p
+    pad.Position = UDim2.fromOffset(p.X - catcher.AbsolutePosition.X, p.Y - catcher.AbsolutePosition.Y)
+    knob.Position = UDim2.fromScale(0.5, 0.5)
+    pad.Visible = not FC.hidden
+   elseif not lookInput then
+    lookInput, lookLast = i, p
+   end
+  end)
+ end
+
+ local function start()
+  if FC.on then return end
+  local cam = workspace.CurrentCamera
+  build()
+  FC.on = true
+  oldType, oldSubject, oldBehavior = cam.CameraType, cam.CameraSubject, UIS.MouseBehavior
+  FC.core = {}
+  for _, kind in ipairs(Enum.CoreGuiType:GetEnumItems()) do
+   if kind ~= Enum.CoreGuiType.All then
+    pcall(function() FC.core[kind] = StarterGui:GetCoreGuiEnabled(kind) end)
+   end
+  end
+  local rx, ry = cam.CFrame:ToOrientation()
+  pitch, yaw, pos = rx, ry, cam.CFrame.Position
+  cam.CameraType = Enum.CameraType.Scriptable
+  UIS.MouseBehavior = Enum.MouseBehavior.Default
+  pcall(function()
+   gameControls = require(lp.PlayerScripts:WaitForChild("PlayerModule", 2)):GetControls()
+   gameControls:Disable()
+  end)
+  local root = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+  if root then anchored = { part = root, was = root.Anchored }; root.Anchored = true end
+
+  table.insert(FC.conns, UIS.InputChanged:Connect(function(i)
+   if i.UserInputType == Enum.UserInputType.MouseWheel then FC.setSpeed(FC.speed * (i.Position.Z > 0 and 1.25 or 0.8)); return end
+   local mouse = i.UserInputType == Enum.UserInputType.MouseMovement
+   local p = Vector2.new(i.Position.X, i.Position.Y)
+   if i == moveInput then
+    local d = p - moveStart
+    if d.Magnitude > 60 then d = d.Unit * 60 end
+    moveVec = d / 60
+    knob.Position = UDim2.new(0.5, d.X, 0.5, d.Y)
+   elseif lookInput and (i == lookInput or (mouse and lookInput.UserInputType ~= Enum.UserInputType.Touch)) then
+    local d = p - lookLast
+    lookLast = p
+    yaw = yaw - d.X * 0.006
+    pitch = math.clamp(pitch - d.Y * 0.006, -1.55, 1.55)
+   end
+  end))
+  table.insert(FC.conns, UIS.InputEnded:Connect(function(i)
+   if i == moveInput then moveInput, moveVec = nil, Vector2.zero; pad.Visible = false
+   elseif lookInput and (i == lookInput or (i.UserInputType == lookInput.UserInputType and i.UserInputType ~= Enum.UserInputType.Touch)) then lookInput = nil end
+  end))
+  table.insert(FC.conns, lp.CharacterAdded:Connect(stop))
+
+  RunS:BindToRenderStep("PAT_FreeCam", Enum.RenderPriority.Camera.Value + 10, function(dt)
+   local x, y, z = moveVec.X, 0, moveVec.Y
+   if not UIS:GetFocusedTextBox() then
+    local function key(k) return UIS:IsKeyDown(k) and 1 or 0 end
+    x = x + key(Enum.KeyCode.D) - key(Enum.KeyCode.A)
+    z = z + key(Enum.KeyCode.S) - key(Enum.KeyCode.W)
+    y = key(Enum.KeyCode.E) + key(Enum.KeyCode.Space) - key(Enum.KeyCode.Q) - key(Enum.KeyCode.C)
+   end
+   y = y + (upHeld and 1 or 0) - (downHeld and 1 or 0)
+   local rot = CFrame.fromOrientation(pitch, yaw, 0)
+   local step = FC.speed * math.min(dt, 0.1)
+   pos = pos + rot:VectorToWorldSpace(Vector3.new(x, 0, z)) * step + Vector3.new(0, y * step, 0)
+   cam.CameraType = Enum.CameraType.Scriptable
+   cam.CFrame = CFrame.new(pos) * rot
+  end)
+ end
+
+ open.Destroying:Connect(function()
+  pcall(stop)
+  pcall(function() CAS:UnbindAction("PAT_FreeCamKey") end)
+ end)
+
+ pcall(function() CAS:UnbindAction("PAT_FreeCamKey") end)
+ CAS:BindActionAtPriority("PAT_FreeCamKey", function(_, state)
+  local shift = UIS:IsKeyDown(Enum.KeyCode.LeftShift) or UIS:IsKeyDown(Enum.KeyCode.RightShift)
+  local ctrl = UIS:IsKeyDown(Enum.KeyCode.LeftControl) or UIS:IsKeyDown(Enum.KeyCode.RightControl)
+  if not (shift or ctrl) or UIS:GetFocusedTextBox() then return Enum.ContextActionResult.Pass end
+  if state == Enum.UserInputState.Begin then
+   if FC.on then stop() else start() end
+  end
+  return Enum.ContextActionResult.Sink
+ end, false, Enum.ContextActionPriority.High.Value + 100, Enum.KeyCode.P)
+
+ local function bounds()
+  local sz = MainUI.AbsoluteSize
+  return math.max(0, sz.X - W - 8), math.max(0, sz.Y - H - 8)
+ end
+ local function place(x, y)
+  local mx, my = bounds()
+  open.Position = UDim2.fromOffset(4 + math.clamp(x, 0, mx), 4 + math.clamp(y, 0, my))
+ end
+ local function current()
+  return open.AbsolutePosition.X - MainUI.AbsolutePosition.X - 4, open.AbsolutePosition.Y - MainUI.AbsolutePosition.Y - 4
+ end
+ do
+  local mx, my = bounds()
+  local saved = PAT_Set.data.freeCamPos
+  if type(saved) == "table" and tonumber(saved.x) and tonumber(saved.y) then place(saved.x * mx, saved.y * my)
+  else place(mx * 0.92, my * 0.45 - H - 8) end
+ end
+ track(MainUI:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() place(current()) end))
+ local dragging, moved, startIn, startPos, tracked = false, false, nil, nil, nil
+ open.InputBegan:Connect(function(i)
+  if i.UserInputType == Enum.UserInputType.MouseButton1 or i.UserInputType == Enum.UserInputType.Touch then
+   dragging, moved, tracked = true, false, i
+   startIn = Vector2.new(i.Position.X, i.Position.Y)
+   startPos = Vector2.new(current())
+  end
+ end)
+ track(UIS.InputChanged:Connect(function(i)
+  if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseMovement) then
+   local d = Vector2.new(i.Position.X, i.Position.Y) - startIn
+   if moved or d.Magnitude > 8 then moved = true; place(startPos.X + d.X, startPos.Y + d.Y) end
+  end
+ end))
+ track(UIS.InputEnded:Connect(function(i)
+  if dragging and (i == tracked or i.UserInputType == Enum.UserInputType.MouseButton1) then
+   dragging = false
+   if moved then
+    local mx, my = bounds()
+    local x, y = current()
+    PAT_Set.set("freeCamPos", { x = mx > 0 and x / mx or 0, y = my > 0 and y / my or 0 })
+   else
+    playUISound(); start()
+   end
+  end
+ end))
+end); if not okFC then warn("[PAT] free cam: " .. tostring(errFC)) end end
 
 do local okPO, errPO = pcall(function()
  PAT_PO.skip = PAT_PO.skip or {}
