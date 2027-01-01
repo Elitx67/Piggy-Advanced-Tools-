@@ -15668,83 +15668,35 @@ local okXP, errXP = pcall(function()
  if PAT_OFF("expandpanels") then return end
  local CS = game:GetService("CollectionService")
  local pg = lp:WaitForChild("PlayerGui")
- local XP = { alive = true, on = true, items = setmetatable({}, { __mode = "k" }) }
+ local XP = { on = true, items = setmetatable({}, { __mode = "k" }) }
  PAT_Expand = XP
- local saved = type(PAT_Set.data.panelExpand) == "table" and PAT_Set.data.panelExpand or {}
- local function mkButton(parent)
-  local b = Instance.new("ImageButton")
-  b.Name = "PAT_ExpandBtn"
-  b.Image = "rbxassetid://12365668909"
-  b.ImageRectOffset = Vector2.new(288, 144)
-  b.ImageRectSize = Vector2.new(72, 72)
-  b.BackgroundTransparency = 1
-  b.Size = UDim2.fromOffset(30, 30)
-  b.Position = UDim2.new(1, 13, 0, 0)
-  b.ZIndex = 800
-  b.Parent = parent
-  trackInst(b)
-  return b
- end
- local function scaleOf(o)
-  local off = o.Size.Y.Offset
-  if off > 0 and o.AbsoluteSize.Y > 0 then return o.AbsoluteSize.Y / off end
-  return 1
- end
- local function setSize(o, size)
-  if o.Size ~= size then o.Size = size end
- end
- local function screenHeight()
-  local c = workspace.CurrentCamera
-  return c and c.ViewportSize.Y or 720
- end
- local function applyColor(it)
-  local colors, mats = it.colors, it.mats
-  if not (colors.Parent and mats.Parent) then return end
-  local open = XP.on and saved.color == true
-  local k = scaleOf(colors)
+ local open = type(PAT_Set.data.panelExpand) == "table" and PAT_Set.data.panelExpand.color == true
+ local function apply(it)
+  local big = XP.on and open
   local height = 200
-  if open then height = math.floor(math.max(200, math.min(420, screenHeight() / k - 190))) end
+  if big then
+   local c = workspace.CurrentCamera
+   local off = it.list[1].frame.Size.Y.Offset
+   local abs = it.list[1].frame.AbsoluteSize.Y
+   local k = (off > 0 and abs > 0) and (abs / off) or 1
+   height = math.floor(math.max(200, math.min(420, (c and c.ViewportSize.Y or 720) / k - 190)))
+  end
   for _, e in ipairs(it.list) do
    local width = e.base
-   if open then
-    local g = e.grid
-    width = width + g.CellSize.X.Offset + g.CellPadding.X.Offset
-   end
-   setSize(e.frame, UDim2.new(0, width, 0, height))
+   if big then width = width + e.grid.CellSize.X.Offset + e.grid.CellPadding.X.Offset end
+   local size = UDim2.new(0, width, 0, height)
+   e.mine = size
+   if e.frame.Size ~= size then e.frame.Size = size end
   end
   it.btn.Visible = XP.on
-  it.btn.Rotation = open and 180 or 0
+  it.btn.Rotation = big and 180 or 0
  end
- local function applyConfig(it)
-  local f, sf, list = it.frame, it.scroll, it.layout
-  if not (f.Parent and sf.Parent) then return end
-  local open = XP.on and saved.config == true
-  local k = scaleOf(f)
-  local content = math.ceil(list.AbsoluteContentSize.Y / k)
-  if content <= 0 then return end
-  local title = math.max(0, sf.Position.Y.Offset - 18)
-  local limit = screenHeight() > 400 and 120 or 80
-  if open then limit = math.max(limit, math.floor(screenHeight() / k - title - 140)) end
-  local h = math.min(content, limit)
-  setSize(sf, UDim2.new(1, 0, 0, h))
-  local canvas = UDim2.new(0, 0, 0, content)
-  if sf.CanvasSize ~= canvas then sf.CanvasSize = canvas end
-  setSize(f, UDim2.new(0, 300, 0, h + title + 66))
-  it.btn.Visible = XP.on and (open or content > limit)
-  it.btn.Rotation = open and 180 or 0
- end
- local function toggle(key, it, fn)
-  saved[key] = not saved[key]
-  PAT_Set.set("panelExpand", saved)
-  playUISound()
-  fn(it)
- end
- local function setupColor(gui, colors)
-  if XP.items[colors] or not colors:IsDescendantOf(gui) then return end
-  local root = colors.Parent
-  if not root then return end
+ local function setup(colors)
+  if XP.items[colors] then return end
+  local gui = pg:FindFirstChild("BuildModeGui")
+  if not gui or not colors:IsDescendantOf(gui) then return end
   local mats
-  for _, c in ipairs(root:GetChildren()) do
+  for _, c in ipairs(colors.Parent:GetChildren()) do
    if c ~= colors and c:IsA("Frame") then mats = c break end
   end
   if not mats then return end
@@ -15754,59 +15706,49 @@ local okXP, errXP = pcall(function()
    if not g then return end
    list[#list + 1] = { frame = f, grid = g, base = f.Size.X.Offset }
   end
-  local it = { colors = colors, mats = mats, list = list, apply = applyColor }
-  it.btn = mkButton(mats)
-  it.btn.Activated:Connect(function() toggle("color", it, applyColor) end)
+  local b = Instance.new("ImageButton")
+  b.Name = "PAT_ExpandBtn"
+  b.Image = "rbxassetid://12365668909"
+  b.ImageRectOffset = Vector2.new(288, 144)
+  b.ImageRectSize = Vector2.new(72, 72)
+  b.BackgroundTransparency = 1
+  b.Size = UDim2.fromOffset(30, 30)
+  b.Position = UDim2.new(1, 13, 0, 0)
+  b.ZIndex = 800
+  b.Parent = mats
+  trackInst(b)
+  local it = { list = list, btn = b }
   XP.items[colors] = it
- end
- local function setupConfig(f)
-  if XP.items[f] or not f:IsA("Frame") then return end
-  if f.Size.X.Scale ~= 0 or f.Size.X.Offset ~= 300 then return end
-  local sf = f:FindFirstChildOfClass("ScrollingFrame")
-  if not sf or sf.Size.X.Scale ~= 1 or sf.Size.Y.Scale ~= 0 or sf.Position.Y.Offset < 20 then return end
-  local list = sf:FindFirstChildOfClass("UIListLayout")
-  if not list then return end
-  local it = { frame = f, scroll = sf, layout = list, apply = applyConfig }
-  it.btn = mkButton(f)
-  it.btn.Activated:Connect(function() toggle("config", it, applyConfig) end)
-  list:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
-   task.defer(function() if XP.alive and XP.on then applyConfig(it) end end)
+  b.Activated:Connect(function()
+   open = not open
+   PAT_Set.set("panelExpand", { color = open })
+   playUISound()
+   apply(it)
   end)
-  XP.items[f] = it
- end
- local function applyAll()
-  for _, it in pairs(XP.items) do pcall(it.apply, it) end
- end
- task.spawn(function()
-  local n = 0
-  while XP.alive do
-   pcall(function()
-    local gui = pg:FindFirstChild("BuildModeGui")
-    if not gui then return end
-    for _, f in ipairs(CS:GetTagged("ColorListFrame")) do pcall(setupColor, gui, f) end
-    if n % 2 == 0 then
-     for _, d in ipairs(gui:GetDescendants()) do
-      if d:IsA("ScrollingFrame") and d.Parent then pcall(setupConfig, d.Parent) end
-     end
-    end
-    if XP.on then applyAll() end
+  for _, e in ipairs(list) do
+   e.frame:GetPropertyChangedSignal("Size"):Connect(function()
+    if e.frame.Size == e.mine then return end
+    e.base = e.frame.Size.X.Offset
+    if XP.on and open then task.defer(apply, it) end
    end)
-   n = n + 1
-   task.wait(0.25)
   end
- end)
- createToggle("expandable color and settings panels", true, function(v)
+  apply(it)
+ end
+ local function queue(f)
+  task.delay(0.5, function() pcall(setup, f) end)
+ end
+ track(CS:GetInstanceAddedSignal("ColorListFrame"):Connect(queue))
+ for _, f in ipairs(CS:GetTagged("ColorListFrame")) do queue(f) end
+ createToggle("expandable color panel", true, function(v)
   XP.on = v
-  applyAll()
-  if not v then
-   for _, it in pairs(XP.items) do it.btn.Visible = false end
-  end
+  for _, it in pairs(XP.items) do pcall(apply, it) end
  end)
  track({ Disconnect = function()
   XP.on = false
-  applyAll()
-  XP.alive = false
-  for _, it in pairs(XP.items) do pcall(function() it.btn:Destroy() end) end
+  for _, it in pairs(XP.items) do
+   pcall(apply, it)
+   pcall(function() it.btn:Destroy() end)
+  end
  end })
 end)
 if not okXP then warn("[PAT Expand] failed to start: " .. tostring(errXP)) end
