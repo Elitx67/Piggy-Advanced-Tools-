@@ -15739,14 +15739,123 @@ local okXP, errXP = pcall(function()
  end
  track(CS:GetInstanceAddedSignal("ColorListFrame"):Connect(queue))
  for _, f in ipairs(CS:GetTagged("ColorListFrame")) do queue(f) end
- createToggle("expandable color panel", true, function(v)
+ local menus = setmetatable({}, { __mode = "k" })
+ local function scaleOf(o)
+  local off, abs = o.Size.Y.Offset, o.AbsoluteSize.Y
+  return (off > 0 and abs > 0) and (abs / off) or 1
+ end
+ local function contentOf(it)
+  return math.ceil(it.layout.AbsoluteContentSize.Y / scaleOf(it.frame))
+ end
+ local function showButton(it)
+  it.btn.Visible = XP.on and (it.open or contentOf(it) > it.scroll.Size.Y.Offset + 2)
+  it.btn.Rotation = it.open and 180 or 0
+ end
+ local function grow(it)
+  local f, sf = it.frame, it.scroll
+  if not (it.open and f.Parent and sf.Parent) then return end
+  local gui = f:FindFirstAncestorWhichIsA("ScreenGui")
+  if not gui then return end
+  local title = math.max(0, sf.Position.Y.Offset - 18)
+  local room = math.floor(gui.AbsoluteSize.Y / scaleOf(f) * 0.8) - 146 - title
+  local h = math.min(contentOf(it), room)
+  if h <= it.baseScroll.Y.Offset then return end
+  it.mineScroll = UDim2.new(1, 0, 0, h)
+  it.mineFrame = UDim2.new(0, 300, 0, h + title + 66)
+  if sf.Size ~= it.mineScroll then sf.Size = it.mineScroll end
+  if f.Size ~= it.mineFrame then f.Size = it.mineFrame end
+ end
+ local function shrink(it)
+  if not it.open then return end
+  it.open = false
+  it.scroll.Size = it.baseScroll
+  it.frame.Size = it.baseFrame
+ end
+ local function setupMenu(f)
+  if menus[f] or not f:IsA("Frame") or f.Size.X.Scale ~= 0 or f.Size.X.Offset ~= 300 then return end
+  local sf = f:FindFirstChildOfClass("ScrollingFrame")
+  if not sf or sf.Size.X.Scale ~= 1 or sf.Size.Y.Scale ~= 0 or sf.Position.Y.Offset < 20 then return end
+  local layout = sf:FindFirstChildOfClass("UIListLayout")
+  if not layout then return end
+  local b = Instance.new("ImageButton")
+  b.Name = "PAT_ExpandBtn"
+  b.Image = "rbxassetid://12365668909"
+  b.ImageRectOffset = Vector2.new(288, 144)
+  b.ImageRectSize = Vector2.new(72, 72)
+  b.BackgroundTransparency = 1
+  b.Size = UDim2.fromOffset(30, 30)
+  b.Position = UDim2.new(1, 13, 0, 0)
+  b.ZIndex = 800
+  b.Visible = false
+  b.Parent = f
+  trackInst(b)
+  local it = { frame = f, scroll = sf, layout = layout, btn = b, open = false, baseFrame = f.Size, baseScroll = sf.Size }
+  menus[f] = it
+  b.Activated:Connect(function()
+   playUISound()
+   if it.open then
+    shrink(it)
+   else
+    it.baseFrame, it.baseScroll = f.Size, sf.Size
+    it.open = true
+    grow(it)
+   end
+   showButton(it)
+  end)
+  sf:GetPropertyChangedSignal("Size"):Connect(function()
+   if sf.Size == it.mineScroll then return end
+   if it.open then
+    it.baseScroll = sf.Size
+    task.defer(function()
+     it.baseFrame = f.Size
+     grow(it)
+    end)
+   else
+    task.defer(showButton, it)
+   end
+  end)
+  layout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+   task.defer(function()
+    grow(it)
+    showButton(it)
+   end)
+  end)
+  showButton(it)
+ end
+ local function inspect(d)
+  local f
+  if d:IsA("ScrollingFrame") then f = d.Parent
+  elseif d:IsA("UIListLayout") then f = d.Parent and d.Parent.Parent end
+  if not f then return end
+  task.delay(0.3, function() pcall(setupMenu, f) end)
+ end
+ local function watch(gui)
+  if gui.Name ~= "BuildModeGui" then return end
+  track(gui.DescendantAdded:Connect(inspect))
+  for _, d in ipairs(gui:GetDescendants()) do
+   if d:IsA("ScrollingFrame") then inspect(d) end
+  end
+ end
+ track(pg.ChildAdded:Connect(watch))
+ for _, g in ipairs(pg:GetChildren()) do watch(g) end
+ createToggle("expandable color and settings panels", true, function(v)
   XP.on = v
   for _, it in pairs(XP.items) do pcall(apply, it) end
+  for _, it in pairs(menus) do
+   pcall(function()
+    if not v then shrink(it) end
+    showButton(it)
+   end)
+  end
  end)
  track({ Disconnect = function()
   XP.on = false
   for _, it in pairs(XP.items) do
    pcall(apply, it)
+   pcall(function() it.btn:Destroy() end)
+  end
+  for _, it in pairs(menus) do
+   pcall(shrink, it)
    pcall(function() it.btn:Destroy() end)
   end
  end })
