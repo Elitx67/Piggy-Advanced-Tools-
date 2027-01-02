@@ -15117,8 +15117,9 @@ local okTh, errTh = pcall(function()
   ["Orange"] = { soft = H("FFB67E"), normal = H("FF9549"), strong = H("BF6A2E") },
   ["Teal"] = { soft = H("7FDDD4"), normal = H("44C7BA"), strong = H("2E8B83") },
   ["Christmas"] = { soft = H("E0434B"), normal = H("2FAE5E"), strong = H("17603A") },
+  ["New Year"] = { soft = H("FFE39A"), normal = H("F2C14E"), strong = H("A87B1E") },
  }
- local NAMES = { "Pink (default)", "Blue", "Dark (Curly's game creator)", "Mint green", "Purple", "Orange", "Teal", "Christmas" }
+ local NAMES = { "Pink (default)", "Blue", "Dark (Curly's game creator)", "Mint green", "Purple", "Orange", "Teal", "Christmas", "New Year" }
  for _, th in pairs(THEMES) do
   if th then th.accent = th.dark and th.soft:Lerp(Color3.new(1, 1, 1), 0.6) or th.normal end
  end
@@ -15789,7 +15790,7 @@ local okXP, errXP = pcall(function()
   b.Visible = false
   b.Parent = f
   trackInst(b)
-  local it = { frame = f, scroll = sf, layout = layout, btn = b, open = false, baseFrame = f.Size, baseScroll = sf.Size }
+  local it = { frame = f, scroll = sf, layout = layout, btn = b, open = PAT_Set.data.panelExpandSettings == true, baseFrame = f.Size, baseScroll = sf.Size }
   menus[f] = it
   b.Activated:Connect(function()
    playUISound()
@@ -15800,6 +15801,7 @@ local okXP, errXP = pcall(function()
     it.open = true
     grow(it)
    end
+   PAT_Set.set("panelExpandSettings", it.open)
    showButton(it)
   end)
   sf:GetPropertyChangedSignal("Size"):Connect(function()
@@ -15820,6 +15822,7 @@ local okXP, errXP = pcall(function()
     showButton(it)
    end)
   end)
+  grow(it)
   showButton(it)
  end
  local function inspect(d)
@@ -15843,7 +15846,13 @@ local okXP, errXP = pcall(function()
   for _, it in pairs(XP.items) do pcall(apply, it) end
   for _, it in pairs(menus) do
    pcall(function()
-    if not v then shrink(it) end
+    if not v then
+     shrink(it)
+    elseif PAT_Set.data.panelExpandSettings == true then
+     it.baseFrame, it.baseScroll = it.frame.Size, it.scroll.Size
+     it.open = true
+     grow(it)
+    end
     showButton(it)
    end)
   end
